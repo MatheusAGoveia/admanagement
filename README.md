@@ -1,11 +1,5 @@
 # ADManagement 0.8.16
 
-Plugin para GLPI que integra a gestão de contas e acessos do Active Directory aos chamados. A equipe pode revisar solicitações, confirmar operações no diretório e acompanhar o histórico pelo GLPI.
-
-[Funcionalidades](#funcionalidades) · [Instalação e configuração](#instalação-e-configuração) · [Arquitetura](#documentação-da-arquitetura)
-
-## Notas de versão
-
 A aba **Permissões** reúne as concessões por usuário, grupo ou perfil para as abas, as operações por chamado e as configurações. O Super-Admin com direito nativo de configurar o GLPI administra a aba. Em cada função operacional, é possível manter os direitos existentes ou restringir o acesso às concessões cadastradas. A concessão usa o usuário autenticado, os grupos atuais do GLPI e o perfil ativo.
 
 A aba **Renova 2 dias**, ao lado de **Histórico**, permite localizar contas do Active Directory por nome ou login e renovar por **2 dias úteis** antes da abertura do chamado. O Super-Admin nativo tem acesso automático. As autorizações anteriores de usuários, grupos e perfis aparecem em **Permissões → Renova 2 dias**.
