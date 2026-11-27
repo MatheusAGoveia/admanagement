@@ -16,6 +16,8 @@ final class PerfilDaFerramenta extends \CommonGLPI {
 
     public const DIREITO_LOTES = 'plugin_admanagement_lotes';
 
+    public const DIREITO_PRORROGACAO = 'plugin_admanagement_prorrogacao';
+
     /**
 
      * Nomeia a aba somente para administradores autorizados a configurar o plugin.
@@ -103,7 +105,7 @@ final class PerfilDaFerramenta extends \CommonGLPI {
 
         $direitos = \ProfileRight::getAllPossibleRights();
 
-        $novos = array_values(array_diff([self::DIREITO, self::DIREITO_LOTES], array_keys($direitos)));
+        $novos = array_values(array_diff([self::DIREITO, self::DIREITO_LOTES, self::DIREITO_PRORROGACAO], array_keys($direitos)));
 
         // Registrar direito não concede seu valor a nenhum perfil.
 

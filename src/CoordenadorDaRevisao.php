@@ -56,9 +56,14 @@ final class CoordenadorDaRevisao {
 
             $origem = ['chamado_id' => $rascunho['chamado_id'], 'formulario_id' => $rascunho['formulario_id'], 'assinatura' => $base['assinatura_origem']];
 
-            $operador = new OperadorDoDiretorio();
+            // Pastas usam somente a seleção guardada; campos do POST não podem trocar grupos ou permissões.
+            if ($rascunho['tipo'] === 'pastas') {
+                $pessoa += ['pastas_solicitadas' => $rascunho['pastas_solicitadas'], 'grupos_de_pastas' => $rascunho['grupos_de_pastas'] ?? []];
+            }
 
-            // Preparar consulta os dois domínios, mas não preenche CPF nem altera validade.
+            $operador = $rascunho['tipo'] === 'pastas' ? new OperadorDePastas() : new OperadorDoDiretorio();
+
+            // Preparar consulta todos os domínios cadastrados, mas não preenche CPF nem altera validade.
 
             if ($acao === 'preparar_ad') {
 
@@ -122,13 +127,40 @@ final class CoordenadorDaRevisao {
 
         $revisado = RevisorDaOperacao::aplicar($rascunho, $entrada);
 
+        // A busca de todas as referências usa o mesmo localizador, sem selecionar ou incluir grupos.
+        if ($acao === 'buscar_pastas_solicitadas') {
+            $consulta = BuscaDePastas::consultarSolicitadas($rascunho['pastas_solicitadas']);
+            $consulta['configuracao'] = hash('sha256', json_encode(ConfiguracaoDoDiretorio::consultar(), JSON_THROW_ON_ERROR));
+            $revisado['consulta_pastas'] = $consulta;
+            return $revisado;
+        }
+
         // A busca de grupos não concede acesso e mantém referências manuais separadas dos resultados.
 
         if ($acao === 'buscar_pastas') {
 
-            $consulta = BuscaDePastas::consultar(EntradaDaFerramenta::lerTexto($entrada['busca_pasta'] ?? '', 200));
+            $consulta = BuscaDePastas::consultar(EntradaDaFerramenta::lerTexto($entrada['busca_pasta'] ?? '', 800));
 
             $consulta['configuracao'] = hash('sha256', json_encode(ConfiguracaoDoDiretorio::consultar(), JSON_THROW_ON_ERROR));
+
+            // No novo serviço, até a busca manual permanece vinculada a uma pasta e permissão específicas.
+            if ($rascunho['tipo'] === 'pastas') {
+                $referencias = BuscaDePastas::prepararReferencias($rascunho['pastas_solicitadas']);
+                $indice = $entrada['indice_pasta'] ?? null;
+                // O índice zero é válido, mas estruturas e índices fora da origem são recusados.
+                if (!is_string($indice) || !preg_match('/^[0-9]{1,2}$/D', $indice) || !isset($referencias[(int) $indice])) {
+                    throw new DomainException('Escolha a referência de pasta da busca manual.');
+                }
+                $referencia = $referencias[(int) $indice];
+                // Cada resultado manual confirma apenas a referência escolhida pelo técnico.
+                foreach ($consulta['itens'] as &$grupo) {
+                    $grupo['chave'] = $indice . ':' . $grupo['dominio_id'] . ':' . $grupo['guid'];
+                    $grupo['referencia'] = $referencia;
+                }
+                unset($grupo);
+                $consulta['referencias'] = [$referencia];
+                $consulta['indices_consultados'] = [(int) $indice];
+            }
 
             $revisado['consulta_pastas'] = $consulta;
 
@@ -154,6 +186,11 @@ final class CoordenadorDaRevisao {
 
             $catalogo = array_column($consulta['itens'], null, 'chave');
 
+            // O nome do grupo não revela a ACL: o técnico precisa conferir explicitamente a permissão solicitada.
+            if ($rascunho['tipo'] === 'pastas' && ($entrada['confirmar_correspondencia_pastas'] ?? '') !== '1') {
+                throw new DomainException('Confirme a correspondência dos grupos com as pastas e permissões solicitadas.');
+            }
+
             $revisado['grupos_de_pastas'] = [];
 
             // Um identificador fora dos resultados interrompe a seleção inteira.
@@ -174,13 +211,28 @@ final class CoordenadorDaRevisao {
 
             $revisado['grupos_de_pastas'] = array_values($revisado['grupos_de_pastas']);
 
+            // Uma busca manual substitui escolhas apenas das referências que efetivamente foram consultadas.
+            if ($rascunho['tipo'] === 'pastas') {
+                $preservados = [];
+                // As demais escolhas continuam ligadas aos respectivos caminhos, sem serem confirmadas pela busca atual.
+                foreach ($rascunho['grupos_de_pastas'] ?? [] as $grupo) {
+                    // Uma nova consulta da mesma pasta permite desmarcar/substituir sua escolha anterior.
+                    if (!in_array($grupo['referencia']['indice'] ?? null, $consulta['indices_consultados'] ?? [], true)) {
+                        $preservados[] = $grupo;
+                    }
+                }
+                $revisado['grupos_de_pastas'] = array_merge($preservados, $revisado['grupos_de_pastas']);
+            }
+
             $nomes = [];
 
             // O resumo registra a seleção revisada sem copiar a resposta LDAP completa.
 
             foreach ($revisado['grupos_de_pastas'] as $grupo) {
 
-                $nomes[] = $grupo['nome'] . ' (' . $grupo['dominio'] . ')';
+                $referencia = $grupo['referencia'] ?? null;
+                $nomes[] = ($referencia === null ? '' : $referencia['permissao'] . ' ' . $referencia['termo'] . ' → ')
+                    . $grupo['nome'] . ' (' . $grupo['dominio'] . ')';
 
             }
 
@@ -262,8 +314,6 @@ final class CoordenadorDaRevisao {
             $pessoa = (new LeitorDoFormmanager($banco))->consultarIdentificadores($revisado['formulario_id'], $revisado['chamado_id']);
 
             $pessoa['nome'] = $revisado['nome_civil'];
-
-            $pessoa['matricula'] = $revisado['matricula'];
 
             $pessoa['login'] = $login;
 

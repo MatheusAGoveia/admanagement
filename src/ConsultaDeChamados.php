@@ -52,7 +52,7 @@ final class ConsultaDeChamados {
 
     /**
 
-     * Mostra a fila aberta; categorias operacionais limitam a importação em sua própria camada.
+     * Mostra a fila aberta pelo escopo autorizado e pelo vínculo de rede do FormManager.
 
      */
 
@@ -60,13 +60,18 @@ final class ConsultaDeChamados {
 
         array $contexto,
 
-        array $categorias,
+        int $pagina = 1,
 
-        int $pagina = 1
+        ?LeitorDoFormmanager $leitor = null
 
     ): array {
 
-        return $this->listarPagina($contexto, false, $pagina);
+        return $this->listarPagina(
+            $contexto,
+            false,
+            $pagina,
+            origem_de_rede: $leitor ?? new LeitorDoFormmanager($this->banco)
+        );
 
     }
 
@@ -86,7 +91,7 @@ final class ConsultaDeChamados {
 
         ?int $tecnico = null,
 
-        array $categorias_visuais = []
+        ?LeitorDoFormmanager $origem_de_rede = null
 
     ): array {
 
@@ -108,12 +113,9 @@ final class ConsultaDeChamados {
 
         }
 
-        // A seleção visual pode reduzir a lista sem ampliar sua autorização.
-
-        if ($categorias_visuais !== []) {
-
-            $criterios['WHERE'][Ticket::getTable() . '.itilcategories_id'] = $categorias_visuais;
-
+        // O vínculo entra antes de paginar. DISTINCT conserva um item por chamado com várias origens.
+        if ($origem_de_rede !== null) {
+            $criterios['INNER JOIN'] = $origem_de_rede->juncaoComChamadosDeRede(Ticket::getTable());
         }
 
         $deslocamento_visivel = ($pagina - 1) * self::TAMANHO_DA_PAGINA;
@@ -198,11 +200,19 @@ final class ConsultaDeChamados {
 
         array $contexto,
 
-        array $categorias
+        bool $incluir_conteudo = false
 
     ): array {
 
         $criterios = $this->montarCriterios($contexto, false);
+
+        // A descrição pertence somente à prévia individual, sem ampliar a projeção de toda a fila.
+
+        if ($incluir_conteudo) {
+
+            $criterios['SELECT'][Ticket::getTable()][] = 'content';
+
+        }
 
         $criterios['WHERE']['AND'][] = [Ticket::getTable() . '.id' => $chamado_id];
 
@@ -368,7 +378,7 @@ final class ConsultaDeChamados {
 
         return [
 
-            'SELECT' => [$tabela => ['id', 'name', 'status', 'entities_id', 'itilcategories_id', 'date_mod']],
+            'SELECT' => [$tabela => ['id', 'name', 'status', 'entities_id', 'date_mod']],
 
             'DISTINCT' => true,
 
@@ -416,7 +426,7 @@ final class ConsultaDeChamados {
 
         // O banco pode fornecer identificadores como texto; o negócio recebe inteiros.
 
-        foreach (['id', 'status', 'entities_id', 'itilcategories_id'] as $campo) {
+        foreach (['id', 'status', 'entities_id'] as $campo) {
 
             $linha[$campo] = (int) $linha[$campo];
 

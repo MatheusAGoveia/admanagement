@@ -33,6 +33,8 @@
         "test:consultas_nativas": "php tests/consultas_nativas.php",
         "test:servicos": "php tests/servicos.php",
         "test:execucoes": "php tests/execucoes.php",
-        "test:planilhas": "php tests/planilhas.php"
+        "test:planilhas": "php tests/planilhas.php",
+        "test:permissoes_por_funcao": "php tests/permissoes_por_funcao.php",
+        "test:prorrogacao_temporaria": "php tests/prorrogacao_temporaria.php"
     }
 }

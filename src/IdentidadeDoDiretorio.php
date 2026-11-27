@@ -41,35 +41,44 @@ final class IdentidadeDoDiretorio {
         return $cpf;
     }
 
-    /** Lê CPF e Escritório sem juntar os números da matrícula ao documento. */
+    /** Consolida o CPF principal, Escritório e as demais fontes consultadas para a conta. */
     public static function evidenciasCpf(array $conta): array {
+        $principal = self::extrairCpfs([(string) ($conta['cpf'] ?? '')], true);
+        $escritorio = self::extrairCpfs([(string) ($conta['escritorio'] ?? '')]);
+        $adicionais = $conta['cpf_adicionais'] ?? ['cpfs' => [], 'tem_cpf' => false];
+        return [
+            'cpfs' => array_values(array_unique([...$principal['cpfs'], ...$escritorio['cpfs'], ...$adicionais['cpfs']])),
+            'tem_cpf' => $principal['tem_cpf'] || $escritorio['tem_cpf'] || $adicionais['tem_cpf'],
+        ];
+    }
+
+    /** Extrai documentos de valores LDAP sem guardar o texto original dos campos auxiliares. */
+    public static function extrairCpfs(array $valores, bool $campo_dedicado = false): array {
         $cpfs = [];
         $tem_cpf = false;
-        // Os campos são fontes separadas; CPF preenchido nunca é substituído por inferência.
-        foreach (['cpf', 'escritorio'] as $campo) {
-            $texto = (string) ($conta[$campo] ?? '');
+        // Cada valor é independente, inclusive em atributos LDAP com vários valores.
+        foreach ($valores as $texto) {
             $rotulado = preg_match('/(?<![\pL\pN])cpf(?!\pL)/iu', $texto) === 1;
             $padrao = $rotulado
                 ? '/(?<![\pL\pN])cpf(?!\pL)[\s.:=\-]*([0-9][0-9.\s\/\-\x{2010}-\x{2015}]*)/iu'
                 : '/([0-9](?:[0-9.\s\/\-\x{2010}-\x{2015}]*[0-9])?)/u';
             preg_match_all($padrao, $texto, $partes);
-            // Números curtos de Escritório sem rótulo podem ser matrícula, não CPF.
-            foreach ($partes[1] as $parte) {
+            $tem_cpf = $tem_cpf || ($campo_dedicado && trim($texto) !== '');
+            // Números curtos sem rótulo podem ser outro identificador, como uma matrícula.
+            foreach ($partes[1] ?? [] as $parte) {
                 $digitos = preg_replace('/[^0-9]/', '', $parte);
-                $tem_cpf = $tem_cpf || strlen($digitos) >= 10 || ($digitos !== '' && ($campo === 'cpf' || $rotulado));
-                // Dados malformados contam como CPF informado, mas não como identidade confirmada.
+                $tem_cpf = $tem_cpf || strlen($digitos) >= 10 || ($rotulado && $digitos !== '');
+                // Dados malformados sinalizam um documento informado, sem confirmar a identidade.
                 try {
                     $cpfs[] = self::normalizarCpf($digitos);
                 } catch (DomainException) {
-                    // A avaliação decidirá o impedimento sem converter ausência em correspondência.
+                    // A decisão de usar nome único exige ausência de documento em todas as fontes.
                 }
             }
-            // Texto não numérico no atributo CPF também não é um campo vazio utilizável por alternativa.
-            if ($campo === 'cpf' && trim($texto) !== '') {
-                $tem_cpf = true;
-            }
         }
-        return ['cpfs' => array_values(array_unique($cpfs)), 'tem_cpf' => $tem_cpf];
+        $cpfs = array_values(array_unique($cpfs));
+        sort($cpfs, SORT_STRING);
+        return ['cpfs' => $cpfs, 'tem_cpf' => $tem_cpf];
     }
 
     /** Bloqueia homônimos antes de comparar CPF ou login, inclusive entre domínios. */
@@ -86,7 +95,7 @@ final class IdentidadeDoDiretorio {
         }
         // A regra posterior do usuário proíbe resolver homônimo escolhendo CPF, login ou domínio.
         if (count($encontradas) > 1) {
-            return ['estado' => 'HOMONIMO', 'detalhe' => 'Mais de uma conta com o mesmo nome nos dois domínios. Transação bloqueada.'];
+            return ['estado' => 'HOMONIMO', 'detalhe' => 'Mais de uma conta com o mesmo nome nos domínios consultados. Transação bloqueada.'];
         }
         // Uma busca completa sem correspondência não autoriza fabricar uma identidade de renovação.
         if ($encontradas === []) {
@@ -96,7 +105,7 @@ final class IdentidadeDoDiretorio {
         $evidencia = self::evidenciasCpf($conta);
         // CPFs válidos distintos nos campos da mesma conta são conflito, não uma lista de alternativas.
         if (count($evidencia['cpfs']) > 1) {
-            return ['estado' => 'CPF_CONFLITANTE', 'detalhe' => 'CPF e Escritório apresentam documentos diferentes.'];
+            return ['estado' => 'CPF_CONFLITANTE', 'detalhe' => 'Os atributos de CPF desta conta apresentam documentos diferentes.'];
         }
         $confere = $evidencia['cpfs'] === [$cpf];
         $nome_unico = !$evidencia['tem_cpf'] && ($pessoa['tipo'] ?? '') === 'renovacao';

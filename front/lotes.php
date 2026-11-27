@@ -1,7 +1,6 @@
 <?php
 
 // O kernel GLPI 12 prepara sessão, conexão e proteção de origem antes desta entrada PHP.
-use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\RedirectException;
 use GlpiPlugin\Admanagement\AcessoGlpi;
 use GlpiPlugin\Admanagement\EnderecoDaFerramenta;
@@ -15,12 +14,7 @@ use GlpiPlugin\Admanagement\PaginaDeLotes;
 use GlpiPlugin\Admanagement\ProcessadorDeLotes;
 
 global $DB;
-AcessoGlpi::exigirAcesso();
-// Acesso ao plugin ou administração global não concede automaticamente operações em lotes.
-if (!AcessoGlpi::podeOperarLotes()) {
-    throw new AccessDeniedHttpException('Seu perfil ativo não possui o direito de operar lotes do ADManagement.');
-}
-$contexto = AcessoGlpi::obterContextoDoTecnico();
+$contexto = AcessoGlpi::obterContextoDoTecnico('lotes');
 $url = EnderecoDaFerramenta::raiz() . '/front/lotes.php';
 $erro = null;
 $estado = null;

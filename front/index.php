@@ -6,8 +6,6 @@ use GlpiPlugin\Admanagement\AcessoGlpi;
 
 use GlpiPlugin\Admanagement\EnderecoDaFerramenta;
 
-use GlpiPlugin\Admanagement\ConfiguracaoDaFila;
-
 use GlpiPlugin\Admanagement\ConsultaDeChamados;
 
 use GlpiPlugin\Admanagement\EntradaDaFerramenta;
@@ -22,6 +20,8 @@ use GlpiPlugin\Admanagement\LeitorDoFormmanager;
 
 use GlpiPlugin\Admanagement\MenuDaFerramenta;
 
+use GlpiPlugin\Admanagement\ResumoDaSolicitacao;
+
 // A entrada depende do bootstrap oficial, no diretório plugins/ ou marketplace/.
 
 // O kernel do GLPI já preparou a aplicação antes de incluir esta entrada.
@@ -32,15 +32,9 @@ global $DB;
 
 // A autorização ocorre no servidor antes do cabeçalho ou de qualquer conteúdo.
 
-AcessoGlpi::exigirAcesso();
-
 // Prepara o contexto de consulta e o estado inicial da página.
 
 $contexto = AcessoGlpi::obterContextoDoTecnico();
-
-$configuracao_da_fila = ConfiguracaoDaFila::consultar();
-
-$categorias = $configuracao_da_fila['categorias_itil'];
 
 $pagina = 1;
 
@@ -53,6 +47,12 @@ $resultado = [
 ];
 
 $impedimentos = [];
+
+$resumos = [];
+
+$chamado_selecionado = null;
+
+$identificador_selecionado = null;
 
 $erro_fila = null;
 
@@ -74,6 +74,14 @@ try {
 
     $pagina = EntradaDaFerramenta::lerIdentificador($pagina_recebida);
 
+    // Selecionar a prévia é somente leitura e aceita apenas um identificador decimal válido.
+
+    if (isset($_GET['chamado'])) {
+
+        $identificador_selecionado = EntradaDaFerramenta::lerIdentificador($_GET['chamado']);
+
+    }
+
     // Recusa uma página que a consulta limitaria silenciosamente a outro número.
 
     if ($pagina > ConsultaDeChamados::LIMITE_DE_PAGINAS) {
@@ -82,39 +90,42 @@ try {
 
     }
 
-    // Exibe chamados autorizados mesmo sem categorias operacionais; a importação explica o impedimento.
-
-    // Primeiro busca os chamados; depois lê os formulários ligados a esses IDs.
-
-    $consulta = new ConsultaDeChamados($DB);
-
-    $resultado = $consulta->listar($contexto, $categorias, $pagina);
-
+    // Consulta os chamados autorizados e vinculados antes de carregar os detalhes dos formulários.
     $leitor = new LeitorDoFormmanager($DB);
-
-    // Reúne os IDs para buscar os formulários em uma única consulta.
-
-    $chamado_ids = [];
-
-    // Reúne os IDs dos chamados para consultar os vínculos da origem em conjunto.
-
-    foreach ($resultado['chamados'] as $chamado) {
-
-        $chamado_ids[] = $chamado['id'];
-
-    }
-
-    $formularios = $leitor->listarFormularios($chamado_ids);
+    $consulta = new ConsultaDeChamados($DB);
+    $resultado = $consulta->listar($contexto, $pagina, $leitor);
+    $formularios = $leitor->listarFormularios(array_column($resultado['chamados'], 'id'));
 
     // Confere a elegibilidade de cada chamado sem criar rascunhos durante a listagem.
 
     foreach ($resultado['chamados'] as $chamado) {
 
+        $resumos[$chamado['id']] = ResumoDaSolicitacao::preparar($chamado, $formularios);
+
+        // A prévia nunca consulta dados de um ID que não esteja na página autorizada da fila.
+
+        if ($chamado['id'] === $identificador_selecionado) {
+
+            $chamado_selecionado = $chamado;
+
+            // Relê a descrição somente da origem única selecionada, conferindo novamente o escopo e Ticket::can.
+
+            if ($resumos[$chamado['id']]['formulario'] !== null) {
+
+                $chamado_selecionado = $consulta->consultar($chamado['id'], $contexto, true);
+
+            }
+
+        }
+
         try {
 
             // Aqui a importação só confere os dados; o resultado não é salvo.
 
-            ImportadorDaSolicitacao::importar($chamado, $formularios, $contexto, $categorias);
+            $operacao = ImportadorDaSolicitacao::importar($chamado, $formularios, $contexto);
+            if (!isset($contexto['funcoes'][$operacao['tipo']])) {
+                $impedimentos[$chamado['id']] = 'Seu acesso permite consultar o chamado. A operação solicitada precisa de uma autorização.';
+            }
 
         } catch (DomainException $erro) {
 
@@ -127,6 +138,12 @@ try {
         }
 
     }
+
+} catch (\Glpi\Exception\Http\AccessDeniedHttpException $erro) {
+
+    // Uma perda de leitura durante a releitura individual mantém a recusa nativa, sem expor a descrição.
+
+    throw $erro;
 
 } catch (DomainException | InvalidArgumentException $erro) {
 
@@ -189,14 +206,6 @@ if ($erro_fila !== null) {
     <div class="alert alert-danger" role="alert"><?= htmlescape($erro_fila) ?></div>
 <?php
 
-} elseif ($categorias === []) {
-
-    // Orienta configurar as categorias quando a fila ainda não possui um recorte definido.
-
-    ?>
-    <div class="alert alert-warning">Nenhuma categoria operacional está configurada. Seus chamados continuam visíveis; a importação depende dessa configuração.</div>
-<?php
-
 }
 
 ?>
@@ -205,7 +214,21 @@ if ($erro_fila !== null) {
     <div class="contas-coluna-fila">
         <?php
 
-        FormularioDaSolicitacao::mostrarFila($resultado['chamados'], $impedimentos, $url_plugin . '/front/revisao.php');
+        FormularioDaSolicitacao::mostrarFila(
+
+            $resultado['chamados'],
+
+            $impedimentos,
+
+            $url_plugin . '/front/revisao.php',
+
+            $chamado_selecionado['id'] ?? null,
+
+            $resumos,
+
+            $url_plugin . '/front/index.php?pagina=' . $pagina
+
+        );
 
         ?>
         <?php
@@ -261,12 +284,37 @@ if ($erro_fila !== null) {
     <div class="contas-trabalho contas-detalhes">
         <?php
 
-        InterfaceDaFerramenta::mostrarFormularioVazio();
+        // Apenas a seleção presente na fila autorizada recebe a prévia; o GET não cria rascunho.
 
-        ?>
-        <?php
+        if ($chamado_selecionado !== null) {
 
-        InterfaceDaFerramenta::mostrarDestinoPendente();
+            FormularioDaSolicitacao::mostrarPrevia(
+
+                $chamado_selecionado,
+
+                $resumos[$chamado_selecionado['id']],
+
+                $url_plugin . '/front/revisao.php',
+
+                $impedimentos[$chamado_selecionado['id']] ?? null
+
+            );
+
+        } else {
+
+            // Um ID fora da página não revela se existe nem permite buscar sua origem isoladamente.
+
+            if ($identificador_selecionado !== null) {
+
+                echo '<p class="alert alert-warning">O chamado selecionado não está disponível nesta página da fila autorizada.</p>';
+
+            }
+
+            InterfaceDaFerramenta::mostrarFormularioVazio();
+
+            InterfaceDaFerramenta::mostrarDestinoPendente();
+
+        }
 
         ?>
     </div>

@@ -13,7 +13,7 @@ class ConexaoLdap {
     protected \LDAP\Connection $conexao;
 
     /**
-     * Abre TLS com validação de certificado e credenciais efêmeras vindas do ambiente.
+     * Abre TLS com certificado validado e credencial resolvida em memória pelo painel ou ambiente.
      */
 
     public function __construct(
@@ -30,15 +30,23 @@ class ConexaoLdap {
 
         }
 
-        $bind = getenv($dominio['bind_env']);
-
-        $senha = getenv($dominio['senha_env']);
+        // A credencial do painel é decifrada apenas para o bind; o suporte ao ambiente é preservado.
+        if (($dominio['origem_credencial'] ?? 'AMBIENTE') === 'PLUGIN') {
+            $credencial = CredencialDoDiretorio::obter((string) ($dominio['credencial_ref'] ?? ''));
+            $bind = $credencial['usuario'];
+            $senha = $credencial['senha'];
+            unset($credencial);
+        } else {
+            // Não alterna para outra conta quando uma conexão cadastrada no painel falha.
+            $bind = getenv($dominio['bind_env']);
+            $senha = getenv($dominio['senha_env']);
+        }
 
         // Bloqueia a conexão se as referências de ambiente não fornecerem bind e senha válidos.
 
         if (!is_string($bind) || $bind === '' || !is_string($senha) || $senha === '') {
 
-            throw new DomainException('A credencial da conexão não está disponível no ambiente do servidor.');
+            throw new DomainException('A credencial da conexão LDAP não está disponível.');
 
         }
 
@@ -62,6 +70,13 @@ class ConexaoLdap {
 
             throw new DomainException('Não foi possível exigir a validação do certificado LDAP.');
 
+        }
+
+        $arquivo_ca = ConfiguracaoDoDiretorio::arquivoDaCa();
+
+        // A CA é aplicada antes de abrir a conexão; nunca oferece uma opção de ignorar certificado.
+        if ($arquivo_ca !== null && !ldap_set_option(null, LDAP_OPT_X_TLS_CACERTFILE, $arquivo_ca)) {
+            throw new DomainException('Não foi possível carregar o certificado CA da conexão LDAP.');
         }
 
         $protocolo = $dominio['seguranca'] === 'LDAPS' ? 'ldaps' : 'ldap';
@@ -88,11 +103,11 @@ class ConexaoLdap {
 
         if ($dominio['seguranca'] === 'STARTTLS' && !@ldap_start_tls($conexao)) {
 
-            throw new DomainException('Não foi possível estabelecer o canal TLS.');
+            throw new DomainException('Falha ao negociar StartTLS. Confira se o servidor aceita StartTLS e se o certificado é confiável.');
 
         }
 
-        // Recusa consultas quando a autenticação com a credencial de leitura não foi concluída.
+        // Recusa consultas quando a autenticação com a credencial da conexão não foi concluída.
 
         if (!@ldap_bind($conexao, $bind, $senha)) {
 

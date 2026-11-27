@@ -55,6 +55,18 @@ final class LeitorDoFormmanager {
     }
 
     /**
+     * Restringe a fila aos chamados que o FormManager vincula como serviço de rede.
+     */
+    public function juncaoComChamadosDeRede(string $tabela_chamados): array {
+        $this->conferirEstrutura();
+        return [
+            self::TABELA => [
+                'FKEY' => [self::TABELA => 'tickets_id_rede', $tabela_chamados => 'id'],
+            ],
+        ];
+    }
+
+    /**
      * Busca todos os vínculos dos chamados pedidos, inclusive formulários não aprovados.
      */
 
@@ -118,67 +130,9 @@ final class LeitorDoFormmanager {
 
         }
 
-        // CPF, descrição HTML e dados de saúde não fazem parte da projeção do leitor.
+        // Projeta todas as colunas reais pelo metadado nativo, sem manter uma lista parcial nem usar SELECT *.
 
-        $permitidos = [
-
-            'id',
-
-            'status',
-
-            'name',
-
-            'nome_social',
-
-            'usar_nome_social',
-
-            'matricula',
-
-            'entities_id',
-
-            'req_servico_rede',
-
-            'tipo_servico_rede',
-
-            'usuario_rede',
-
-            'vinculo',
-
-            'pastas_rede_json',
-
-            'is_deleted',
-
-            'is_active',
-
-            'date_mod',
-
-            'tickets_id_rede',
-
-            'tickets_id_email',
-
-            'tickets_id_sistema_saude',
-
-            'tickets_id_sei',
-
-        ];
-
-        // SELECT recebe somente os campos permitidos que realmente existem na tabela.
-
-        $campos = [];
-
-        // Limita a projeção aos campos necessários e conhecidos pela ferramenta.
-
-        foreach ($permitidos as $campo) {
-
-            // Seleciona o campo permitido somente quando ele existe na estrutura da origem.
-
-            if (in_array($campo, $this->campos, true)) {
-
-                $campos[] = $campo;
-
-            }
-
-        }
+        $campos = $this->campos;
 
         // Esses campos e os vínculos precisam ser tratados como números inteiros.
 
@@ -227,6 +181,10 @@ final class LeitorDoFormmanager {
         // Percorre os registros devolvidos pela origem e normaliza os campos numéricos.
 
         foreach ($this->banco->request($criterios) as $formulario) {
+
+            // A chave canônica é estável entre instalações com CPF/cpf, sem alterar o valor original.
+
+            $formulario = array_change_key_case($formulario, CASE_LOWER);
 
             // Padroniza somente os campos cujo contrato prevê valores numéricos.
 
@@ -326,7 +284,9 @@ final class LeitorDoFormmanager {
 
         // listFields fornece os metadados; array_keys extrai os nomes das colunas.
 
-        $campos = array_keys($this->banco->listFields(self::TABELA));
+        // Nomes de colunas no MySQL não distinguem caixa; a origem também usa CPF em maiúsculas.
+
+        $campos = array_map('strtolower', array_keys($this->banco->listFields(self::TABELA)));
 
         $obrigatorios = [
 
@@ -464,7 +424,7 @@ final class LeitorDoFormmanager {
 
         ) {
 
-            $linhas[] = $linha;
+            $linhas[] = array_change_key_case($linha, CASE_LOWER);
 
         }
 

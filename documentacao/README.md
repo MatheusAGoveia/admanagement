@@ -1,6 +1,10 @@
 # Documentação do ADManagement
 
-Estado do código **0.8.1 em 12/11/2026**, para GLPI 12.0.0/12.0.1 e PHP 8.3. Esta pasta substitui a antiga `docs`.
+Estado do código **0.8.9 em 19/11/2026**, para GLPI 12.0.0/12.0.1 e PHP 8.3. Esta pasta substitui a antiga `docs`.
+
+- [Pesquisa tolerante de pastas](PESQUISA_TOLERANTE_2026-11-19.md): variações de escrita aceitas, correspondência com grupos reais e preservação da apresentação.
+
+- [Acesso a pastas de rede](ACESSO_PASTAS_2026-11-19.md): limpeza de caminhos, descoberta G-ADM-, seleção por referência e inclusão confirmada de grupos.
 
 - [Correção para GLPI 12.0.0](CORRECAO_GLPI1200_2026-11-12.md): causa da recusa, pesquisa oficial, validação local nas duas releases e instrução para substituir os pacotes.
 

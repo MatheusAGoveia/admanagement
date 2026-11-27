@@ -1,6 +1,6 @@
 <?php
 
-// Entrada administrativa de setores, concessões, categorias operacionais e conexão de leitura.
+// Entrada administrativa de setores, concessões e conexões com o diretório.
 
 use GlpiPlugin\Admanagement\AcessoGlpi;
 
@@ -12,9 +12,9 @@ use GlpiPlugin\Admanagement\ConfiguracaoDoDiretorio;
 
 use GlpiPlugin\Admanagement\ApresentacaoDaConfiguracao;
 
-use Glpi\Exception\RedirectException;
+use Glpi\Exception\Http\AccessDeniedHttpException;
 
-use GlpiPlugin\Admanagement\ConfiguracaoDaFila;
+use Glpi\Exception\RedirectException;
 
 use GlpiPlugin\Admanagement\ConfiguracaoDeVisibilidade;
 
@@ -26,11 +26,40 @@ use GlpiPlugin\Admanagement\InterfaceDaFerramenta;
 
 // A permissão administrativa é conferida antes de mostrar ou salvar a tela.
 
-AcessoGlpi::exigirConfiguracao();
+// Reautenticação nativa pode repetir um POST; a senha LDAP não deve entrar nesse conteúdo da sessão.
+
+if (isset($_POST['senha_bind']) && $_POST['senha_bind'] !== '' && !empty($_SESSION['glpiID'])) {
+
+    global $kernel;
+
+    // A identidade expirada exige redigitar a credencial após a reautenticação, sem guardá-la para repetição.
+
+    if (!\Glpi\Security\ReAuth\ReAuthManager::getInstance()->isReAuthenticated()) {
+
+        unset($_POST['senha_bind']);
+
+        $kernel->getMainRequest()->request->remove('senha_bind');
+
+        $kernel->getMainRequest()->request->set('senha_descartada_reauth', '1');
+
+    }
+
+}
+
+Session::checkLoginUser();
+$funcoes_configuracao = AcessoGlpi::funcoesAtivas();
+$pode_setores = isset($funcoes_configuracao['config_setores']);
+$pode_editar_ldap = isset($funcoes_configuracao['config_ldap']);
+$pode_testar_ldap = isset($funcoes_configuracao['testar_ldap']);
+if (!$pode_setores && !$pode_editar_ldap && !$pode_testar_ldap) {
+    throw new AccessDeniedHttpException('Você não tem acesso às configurações do ADManagement.');
+}
+AcessoGlpi::exigirAdministracaoDaFuncao($pode_setores ? 'config_setores' : ($pode_editar_ldap ? 'config_ldap' : 'testar_ldap'));
+$administrador = AcessoGlpi::podeConfigurar();
 
 $erro_configuracao = null;
 
-$configuracao = ConfiguracaoDaFila::consultar();
+$mensagem_configuracao = 'Configuração salva e conferida.';
 
 // No GLPI 12, o listener nativo verifica os cabeçalhos de origem antes desta entrada.
 
@@ -40,9 +69,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
 
+        // Um POST repetido após a reautenticação não pode conservar silenciosamente uma senha antiga.
+
+        if (($_POST['senha_descartada_reauth'] ?? '') === '1') {
+
+            throw new InvalidArgumentException('A sessão administrativa precisou de reautenticação. Digite novamente a senha LDAP e salve a conexão.');
+
+        }
+
         // A própria classe de configuração valida os IDs e o escopo das entidades.
 
-        $acao_configuracao = $_POST['acao_configuracao'] ?? 'salvar_fila';
+        $acao_configuracao = $_POST['acao_configuracao'] ?? '';
 
         // Encaminha cada ação para sua validação antes de alterar configurações próprias.
 
@@ -58,15 +95,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         } elseif ($acao_configuracao === 'salvar_diretorio') {
 
-            // Salva os parâmetros da conexão de leitura, sem testar a rede ou gravar no AD.
+            // Salva os parâmetros da conexão antes de qualquer teste de autenticação ou consulta.
 
             ConfiguracaoDoDiretorio::salvar($_POST);
 
-        } elseif ($acao_configuracao === 'salvar_fila') {
+        } elseif ($acao_configuracao === 'testar_diretorio') {
 
-            // Categorias limitam a importação; os direitos continuam no perfil nativo.
+            // Consulta somente a conexão salva e usa o adaptador real, sem qualquer escrita AD.
 
-            ConfiguracaoDaFila::salvar($_POST);
+            $mensagem_configuracao = ConfiguracaoDoDiretorio::testar(\GlpiPlugin\Admanagement\EntradaDaFerramenta::lerIdentificador($_POST['dominio_id'] ?? null));
 
         } else {
 
@@ -76,7 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         }
 
-        Session::addMessageAfterRedirect('Configuração salva e conferida.');
+        Session::addMessageAfterRedirect($mensagem_configuracao);
 
         // Limpa o menu da sessão para que os links sejam montados com a nova configuração.
 
@@ -84,15 +121,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // O redirecionamento evita reenviar o POST ao atualizar a página.
 
-        Html::redirect(EnderecoDaFerramenta::raiz() . '/front/config.php');
+        $secao = match ($acao_configuracao) {
+            'salvar_diretorio', 'testar_diretorio' => '#conexoes-ldap',
+            default => '',
+        };
+        Html::redirect(EnderecoDaFerramenta::raiz() . '/front/config.php' . $secao);
 
-    } catch (RedirectException $erro) {
+    } catch (AccessDeniedHttpException | RedirectException $erro) {
 
         // Devolve o redirecionamento ao kernel GLPI, evitando tratá-lo como erro de gravação.
 
         throw $erro;
 
-    } catch (InvalidArgumentException | RuntimeException $erro) {
+    } catch (InvalidArgumentException | RuntimeException | DomainException $erro) {
 
         // Exibe falhas de validação ou persistência sem anunciar sucesso da configuração.
 
@@ -101,6 +142,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $erro_configuracao = $erro->getMessage();
 
         http_response_code(400);
+
+    } finally {
+
+        // A senha nunca é reapresentada após validação, erro ou redirecionamento.
+
+        unset($_POST['senha_bind']);
 
     }
 
@@ -128,7 +175,7 @@ InterfaceDaFerramenta::mostrarInicio(
 
     'configuracao',
 
-    true
+    $administrador
 
 );
 
@@ -136,7 +183,9 @@ InterfaceDaFerramenta::mostrarInicio(
 <div class="contas-cartao contas-configuracao">
     <div class="contas-cabecalho"><h2>Configuração do ADManagement</h2></div>
     <div class="contas-corpo">
-            <p>O superadministrador configura o vínculo dos perfis com setores e as categorias operacionais. Os direitos são definidos em Administração → Perfis → ADManagement.</p>
+            <?php if ($administrador): ?>
+                <a class="btn btn-outline-primary" href="<?= htmlescape(EnderecoDaFerramenta::raiz() . '/front/permissoes.php') ?>">Gerenciar permissões</a>
+            <?php endif; ?>
             <?php
 
             // Apresenta o erro de configuração somente quando a ação anterior falhou.
@@ -150,57 +199,21 @@ InterfaceDaFerramenta::mostrarInicio(
             }
 
             ?>
-            <form method="post" action="<?= htmlescape(EnderecoDaFerramenta::raiz() . '/front/config.php') ?>">
-                <input type="hidden" name="acao_configuracao" value="salvar_fila">
-                <div class="mb-4">
-                    <h2 class="h3">Categorias ITIL da operação</h2>
-                    <p>Selecione as categorias que permitem importar solicitações de rede. Chamados autorizados de outras categorias continuam visíveis, com motivo do bloqueio de importação.</p>
-                    <?php
 
-                    // Os colchetes preservam a lista de categorias, inclusive com uma só seleção.
-
-                    Dropdown::show(
-
-                        ITILCategory::class,
-
-                        [
-
-                            'name' => 'categorias_itil[]',
-
-                            'value' => $configuracao['categorias_itil'],
-
-                            'multiple' => true,
-
-                            'width' => '100%',
-
-                            'addicon' => false,
-
-                            'aria_label' => 'Categorias ITIL da operação',
-
-                        ]
-
-                    );
-
-                    ?>
-                    <p class="form-hint">Seleção exata, sem inclusão automática de subcategorias. Sem seleção, a importação fica indisponível e os chamados continuam visíveis no escopo autorizado.</p>
-                </div>
-                <button type="submit" class="btn btn-primary">Salvar configurações</button>
-                <?php
-
-                Html::closeForm();
-
-                ?>
     </div>
 </div>
 <?php
 
-ApresentacaoDaConfiguracao::mostrarAcesso();
-
-// O mapa relaciona perfis aos setores; as capacidades continuam na matriz nativa de direitos.
-
-ApresentacaoDaVisibilidade::mostrar(EnderecoDaFerramenta::raiz() . '/front/config.php');
-
-ApresentacaoDaConfiguracao::mostrarDiretorios(EnderecoDaFerramenta::raiz() . '/front/config.php');
+$url_configuracao = EnderecoDaFerramenta::raiz() . '/front/config.php';
+if ($administrador) {
+    ApresentacaoDaConfiguracao::mostrarAcesso();
+}
+if ($pode_setores) {
+    ApresentacaoDaVisibilidade::mostrar($url_configuracao);
+}
+if ($pode_editar_ldap || $pode_testar_ldap) {
+    ApresentacaoDaConfiguracao::mostrarDiretorios($url_configuracao, $pode_editar_ldap, $pode_testar_ldap);
+}
 
 InterfaceDaFerramenta::mostrarFim();
 

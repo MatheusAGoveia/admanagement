@@ -11,7 +11,7 @@ use InvalidArgumentException;
 final class RevisorDaOperacao {
 
     /**
-     * Altera somente os campos de trabalho permitidos, mantendo vínculo e tipo aprovados intactos.
+     * Altera somente campos de trabalho permitidos; vínculos de chamado/formulário e tipo permanecem intactos.
      */
 
     public static function aplicar(
@@ -37,8 +37,6 @@ final class RevisorDaOperacao {
             'scripts' => 500,
 
             'pastas' => 2000,
-
-            'validade_proposta' => 120,
 
             'vinculo' => 80,
 
@@ -206,6 +204,32 @@ final class RevisorDaOperacao {
 
         $pendencias = $rascunho['avisos_estrutura'];
 
+        // O serviço de pastas não depende de composição de login, prazo ou destino de criação.
+        if ($rascunho['tipo'] === 'pastas') {
+            try {
+                BuscaDePastas::conferirSelecao($rascunho['pastas_solicitadas'], $rascunho['grupos_de_pastas'] ?? []);
+            } catch (\DomainException $erro) {
+                // Cada referência sem escolha permanece visível como pendência de revisão.
+                $pendencias[] = $erro->getMessage();
+            }
+            $previa = $rascunho['previa_ad'] ?? [];
+            // Preparar explica identidade, presença nos grupos e disponibilidade de escrita.
+            if (($previa['estado'] ?? '') !== 'PRONTO' || ($previa['expira'] ?? 0) <= time()) {
+                $pendencias[] = $previa['detalhe'] ?? 'Guarde os grupos escolhidos e prepare a inclusão na conta.';
+            }
+            return array_values(array_unique($pendencias));
+        }
+
+        // Criação e renovação nunca ficam aptas sem um vínculo com prazo conhecido.
+        if (in_array($rascunho['tipo'], ['criacao', 'renovacao'], true)) {
+            try {
+                PoliticaDeRenovacao::normalizarVinculo((string) ($rascunho['vinculo'] ?? ''));
+            } catch (\DomainException $erro) {
+                // A revisão permanece disponível para corrigir o vínculo, mas a operação fica impedida.
+                $pendencias[] = $erro->getMessage();
+            }
+        }
+
         $nome_para_login = self::obterNomeParaLogin($rascunho);
 
         // As pendências da origem são mantidas junto com as encontradas na revisão.
@@ -234,7 +258,7 @@ final class RevisorDaOperacao {
 
             if (($previa['estado'] ?? '') !== 'PRONTO' || ($previa['expira'] ?? 0) <= time()) {
 
-                $pendencias[] = $previa['detalhe'] ?? 'Salve a revisão e prepare a operação nos dois domínios.';
+                $pendencias[] = $previa['detalhe'] ?? 'Salve a revisão e prepare a operação nos domínios cadastrados.';
 
             }
 
@@ -334,7 +358,7 @@ final class RevisorDaOperacao {
 
         }
 
-        $pendencias[] = 'A identidade definitiva da renovação e a matriz de atributos/validade ainda exigem homologação.';
+        $pendencias[] = 'A execução de criação ainda exige implementação e homologação dos atributos da conta.';
 
         $pendencias[] = 'Efeitos de grupos, Scripts e atributos de criação/renovação ainda precisam das definições registradas no planejamento.';
 

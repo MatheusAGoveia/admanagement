@@ -11,7 +11,7 @@ use DomainException;
 final class ImportadorDaSolicitacao {
 
     /**
-     * Confere categoria, aprovação, entidade e serviço antes de formar o rascunho de trabalho.
+     * Confere aprovação, entidade e serviço antes de formar o rascunho de trabalho.
      */
 
     public static function importar(
@@ -20,53 +20,19 @@ final class ImportadorDaSolicitacao {
 
         array $formularios,
 
-        array $contexto,
-
-        ?array $categorias = null
+        array $contexto
 
     ): array {
 
-        // Categorias operacionais impedem importação, sem esconder chamados já autorizados.
+        $formulario = self::consultarOrigem($chamado, $formularios);
 
-        if ($categorias !== null && !in_array($chamado['itilcategories_id'], $categorias, true)) {
-
-            throw new DomainException(
-
-                $categorias === []
-
-                    ? 'Configure as categorias operacionais para permitir importação.'
-
-                    : 'Fora das categorias operacionais: visível para consulta, com importação indisponível.'
-
-            );
-
-        }
-
-        $formulario = self::localizarFormulario($chamado['id'], $formularios);
-
-        $formulario_id = $formulario['id'] ?? null;
-
-        // O adaptador entrega IDs normalizados; uma origem incompleta não pode gerar um rascunho.
-
-        if (!is_int($formulario_id) || $formulario_id <= 0) {
-
-            throw new DomainException('O registro do formulário não possui identificador válido.');
-
-        }
+        $formulario_id = $formulario['id'];
 
         // Na origem, status 3 significa aprovado e req_servico_rede 1 solicita serviço de rede.
 
         if (($formulario['status'] ?? null) !== 3 || ($formulario['req_servico_rede'] ?? null) !== 1) {
 
             throw new DomainException('O formulário não está aprovado ou não solicita serviço de rede.');
-
-        }
-
-        // Uma origem de outra entidade não pode ser usada para revisar este chamado.
-
-        if (($formulario['entities_id'] ?? null) !== $chamado['entities_id']) {
-
-            throw new DomainException('As entidades do formulário e do chamado divergem. Revise o vínculo.');
 
         }
 
@@ -78,15 +44,17 @@ final class ImportadorDaSolicitacao {
 
             'BLOQUEIO DE ACESSO' => 'bloqueio',
 
+            'SOLICITAR ACESSO À PASTA DE REDE' => 'pastas',
+
         ];
 
         $tipo = $tipos[$formulario['tipo_servico_rede'] ?? ''] ?? null;
 
-        // A tradução aceita somente os valores exatos de criação, renovação e bloqueio definidos na origem.
+        // A tradução aceita somente os serviços exatos definidos na origem.
 
         if ($tipo === null) {
 
-            throw new DomainException('O serviço solicitado não corresponde a criação, renovação ou bloqueio de usuário.');
+            throw new DomainException('O serviço solicitado não corresponde a criação, renovação, bloqueio ou acesso a pastas.');
 
         }
 
@@ -176,7 +144,7 @@ final class ImportadorDaSolicitacao {
 
             'grupos' => '',
 
-            'scripts' => '',
+            'scripts' => $tipo === 'pastas' ? '' : self::scriptPadrao($formulario),
 
             'pastas' => '',
 
@@ -193,7 +161,65 @@ final class ImportadorDaSolicitacao {
     }
 
     /**
-     * Exige vínculo único de rede e recusa o chamado que também esteja associado a outro serviço.
+     * Confere a origem única e a entidade também para a consulta anterior à importação.
+     */
+
+    public static function consultarOrigem(array $chamado, array $formularios): array {
+
+        $formulario = self::localizarFormulario($chamado['id'], $formularios);
+
+        $formulario_id = $formulario['id'] ?? null;
+
+        // O adaptador entrega IDs normalizados; uma origem incompleta não pode gerar uma prévia confiável.
+
+        if (!is_int($formulario_id) || $formulario_id <= 0) {
+
+            throw new DomainException('O registro do formulário não possui identificador válido.');
+
+        }
+
+        // Uma origem de outra entidade não pode ser usada nem para consulta do cadastro deste chamado.
+
+        if (($formulario['entities_id'] ?? null) !== $chamado['entities_id']) {
+
+            throw new DomainException('As entidades do formulário e do chamado divergem. Revise o vínculo.');
+
+        }
+
+        return $formulario;
+
+    }
+
+    /**
+     * Sugere o script somente quando o campo existente confirma que não há pastas solicitadas.
+     */
+
+    public static function scriptPadrao(array $formulario): string {
+
+        // Coluna ausente não comprova ausência de solicitação e precisa de revisão manual.
+
+        if (!array_key_exists('pastas_rede_json', $formulario)) {
+
+            return '';
+
+        }
+
+        try {
+
+            return BuscaDePastas::extrairSolicitadas($formulario['pastas_rede_json']) === [] ? 'generico.bat' : '';
+
+        } catch (DomainException) {
+
+            // JSON malformado não pode produzir a mesma conclusão de uma lista vazia reconhecida.
+
+            return '';
+
+        }
+
+    }
+
+    /**
+     * Exige vínculo único de rede, permitindo o mesmo chamado em outros serviços.
      */
 
     private static function localizarFormulario(
@@ -215,20 +241,6 @@ final class ImportadorDaSolicitacao {
             if (($formulario['tickets_id_rede'] ?? null) === $chamado_id) {
 
                 $correspondencias[] = $formulario;
-
-            }
-
-            // O mesmo chamado não pode representar rede e outro serviço simultaneamente.
-
-            foreach (['tickets_id_email', 'tickets_id_sistema_saude', 'tickets_id_sei'] as $campo) {
-
-                // A origem não pode fornecer o ticket selecionado como destino de outro serviço.
-
-                if (($formulario[$campo] ?? null) === $chamado_id) {
-
-                    throw new DomainException('O chamado também aparece em outro papel de serviço. O vínculo precisa ser revisado.');
-
-                }
 
             }
 

@@ -38,7 +38,7 @@ final class VerificadorDoDiretorio {
     }
 
     /**
-     * Não transforma erro de um domínio obrigatório em um login disponível.
+     * Não transforma cobertura parcial ou falha de qualquer domínio em um login disponível.
      */
 
     public function consultarDisponibilidade(
@@ -73,17 +73,9 @@ final class VerificadorDoDiretorio {
 
         $ocupado = false;
 
-        // Consulta disponibilidade na união do domínio selecionado com todos os obrigatórios.
+        // A regra exige todos os domínios cadastrados, inclusive os que usavam a marcação antiga de opcional.
 
         foreach ($dominios as $id => $dominio) {
-
-            // Ignora domínios opcionais que não são o alvo selecionado, preservando todos os obrigatórios.
-
-            if (empty($dominio['obrigatorio']) && (int) $id !== $selecionado) {
-
-                continue;
-
-            }
 
             try {
 
@@ -93,7 +85,7 @@ final class VerificadorDoDiretorio {
 
                 $ocupado = $ocupado || $ocupacao;
 
-            } catch (\Throwable $erro) {
+            } catch (\Throwable) {
 
                 // Marca falha de um domínio como cobertura incompleta, nunca como login disponível.
 
@@ -113,30 +105,8 @@ final class VerificadorDoDiretorio {
 
         }
 
-        // Impede declarar disponibilidade sem uma lista configurada de domínios obrigatórios.
-
-        if (
-
-            $estado === 'disponivel'
-
-            && !array_filter(
-
-                $dominios,
-
-                /**
-                 * Identifica as conexões marcadas como obrigatórias para conferir a existência
-                 * dessa lista.
-                 */
-
-                static fn(
-
-                    array $d
-
-                ): bool => !empty($d['obrigatorio'])
-
-            )
-
-        ) {
+        // Cadastros da mesma raiz não completam a cobertura de domínios distintos.
+        if ($estado === 'disponivel' && !self::temDominiosDistintos($dominios)) {
 
             $estado = 'incompleto';
 
@@ -173,88 +143,36 @@ final class VerificadorDoDiretorio {
 
         $cobertura = [];
 
-        $conflitos = [
+        $conflitos = ['nome' => 0, 'login' => 0, 'cpf' => 0];
+        $nome = self::normalizarTexto((string) ($pessoa['nome'] ?? ''));
+        $login = self::normalizarTexto((string) ($pessoa['login'] ?? ''));
+        try {
+            $cpf = IdentidadeDoDiretorio::normalizarCpf((string) ($pessoa['cpf'] ?? ''));
+        } catch (\DomainException) {
+            // Documento inválido não permite concluir a pesquisa de duplicidades.
+            $cpf = null;
+        }
 
-            'nome' => 0,
-
-            'login' => 0,
-
-            'matricula' => 0,
-
-            'cpf' => 0
-
-        ];
-
-        // Verifica possíveis duplicidades no domínio alvo e em todos os domínios obrigatórios.
-
+        // Todos os domínios participam da mesma comparação de nome, login e CPF.
         foreach ($dominios as $id => $dominio) {
-
-            // Deixa fora apenas conexões opcionais que não fazem parte do destino selecionado.
-
-            if (empty($dominio['obrigatorio']) && (int) $id !== $selecionado) {
-
-                continue;
-
-            }
-
-            try {
-
-                // Impede conclusão de identidade quando CPF, nome, matrícula ou login estão incompletos.
-
-                if (
-
-                    strlen(self::normalizar('cpf', $pessoa['cpf'] ?? '')) !== 11
-
-                    || trim($pessoa['nome'] ?? '') === ''
-
-                    || trim($pessoa['matricula'] ?? '') === ''
-
-                    || trim($pessoa['login'] ?? '') === ''
-
-                ) {
-
-                    throw new \DomainException('Identificadores incompletos.');
-
-                }
-
-                // Compara cada conta consultada transitoriamente, sem guardar o resultado LDAP completo.
-
-                foreach (($this->fabrica)($dominio)->listarIdentidades() as $conta) {
-
-                    // Avalia separadamente nome, login, matrícula e CPF como critérios de possível duplicidade.
-
-                    foreach (array_keys($conflitos) as $campo) {
-
-                        $esperado = self::normalizar($campo, (string) ($pessoa[$campo] ?? ''));
-
-                        // Conta coincidências apenas entre valores normalizados não vazios do mesmo critério.
-
-                        if (
-
-                            $esperado !== ''
-
-                            && $esperado === self::normalizar($campo, (string) ($conta[$campo] ?? ''))
-
-                        ) {
-
-                            $conflitos[$campo]++;
-
-                        }
-
-                    }
-
-                }
-
-                $cobertura[$id] = 'completo';
-
-            } catch (\Throwable $erro) {
-
-                // Preserva a falha de um domínio como verificação incompleta de duplicidades.
-
+            // Não consulta o diretório com identificadores incompletos.
+            if ($cpf === null || $nome === '' || $login === '') {
                 $cobertura[$id] = 'incompleto';
-
+                continue;
             }
-
+            try {
+                // Cada conta conta no máximo uma vez por critério, inclusive quando repete o CPF em vários campos.
+                foreach (($this->fabrica)($dominio)->listarIdentidades() as $conta) {
+                    $evidencia = IdentidadeDoDiretorio::evidenciasCpf($conta);
+                    $conflitos['nome'] += (int) ($nome === self::normalizarTexto($conta['nome'] ?? ''));
+                    $conflitos['login'] += (int) ($login === self::normalizarTexto($conta['login'] ?? ''));
+                    $conflitos['cpf'] += (int) in_array($cpf, $evidencia['cpfs'], true);
+                }
+                $cobertura[$id] = 'completo';
+            } catch (\Throwable) {
+                // Uma falha de leitura ou do esquema impede uma conclusão de ausência.
+                $cobertura[$id] = 'incompleto';
+            }
         }
 
         $estado = $cobertura === [] || !isset($cobertura[$selecionado]) ? 'nao_consultado' : (
@@ -263,30 +181,8 @@ final class VerificadorDoDiretorio {
 
         );
 
-        // Impede declarar ausência de conflito sem uma lista configurada de domínios obrigatórios.
-
-        if (
-
-            $estado === 'sem_conflitos'
-
-            && !array_filter(
-
-                $dominios,
-
-                /**
-                 * Seleciona os domínios obrigatórios cuja existência é necessária para concluir a
-                 * cobertura.
-                 */
-
-                static fn(
-
-                    array $d
-
-                ): bool => !empty($d['obrigatorio'])
-
-            )
-
-        ) {
+        // Ausência de conflito só é conclusiva com cobertura completa de domínios distintos.
+        if ($estado === 'sem_conflitos' && !self::temDominiosDistintos($dominios)) {
 
             $estado = 'incompleto';
 
@@ -308,20 +204,24 @@ final class VerificadorDoDiretorio {
 
     }
 
-    /**
-     * Normaliza a representação para comparação, sem usar hash simples como anonimização.
-     */
+    /** Exige ao menos dois domínios, cada um com raiz própria. O leitor confirma o RootDSE de cada servidor. */
+    public static function temDominiosDistintos(array $dominios): bool {
+        $raizes = [];
+        // IDs ou hosts distintos podem apontar para a mesma raiz de domínio.
+        foreach ($dominios as $dominio) {
+            $raiz = NomeDistinto::normalizarBaseDn((string) ($dominio['base_dn'] ?? ''));
+            // Raiz ausente ou repetida impede concluir a cobertura.
+            if ($raiz === '' || isset($raizes[$raiz])) {
+                return false;
+            }
+            $raizes[$raiz] = true;
+        }
+        return count($raizes) >= 2;
+    }
 
-    private static function normalizar(
-
-        string $campo,
-
-        string $valor
-
-    ): string {
-
-        return $campo === 'cpf' ? (preg_replace('/\D/', '', $valor) ?? '') : mb_strtolower(trim($valor), 'UTF-8');
-
+    /** Normaliza nome e login para a comparação transitória de duplicidades. */
+    private static function normalizarTexto(string $valor): string {
+        return mb_strtolower(trim($valor), 'UTF-8');
     }
 
 }

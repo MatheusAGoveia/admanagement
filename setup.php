@@ -33,6 +33,10 @@ if (!function_exists('plugin_version_admanagement')) {
 
         global $PLUGIN_HOOKS;
 
+        // O GLPI cifra a configuração de credenciais e a inclui em sua rotação nativa de chave.
+
+        \GlpiPlugin\Admanagement\CredencialDoDiretorio::registrarProtecao();
+
         // O GLPI apresenta e persiste os direitos na edição nativa dos perfis.
 
         Plugin::registerClass(PerfilDaFerramenta::class, ['addtabon' => Profile::class]);
@@ -70,7 +74,7 @@ if (!function_exists('plugin_version_admanagement')) {
 
             'name' => 'ADManagement',
 
-            'version' => '0.8.1',
+            'version' => '0.8.16',
 
             'author' => 'MatheusAGoveia',
 

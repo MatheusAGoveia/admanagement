@@ -350,7 +350,7 @@ final class RepositorioDeOperacoes {
 
                     'CONSULTA_OUS',
 
-                    'CONSULTA_PASTAS', 'SELECAO_PASTAS', 'PREVIA_AD', 'EXECUCAO_AD'
+                    'CONSULTA_PASTAS', 'SELECAO_PASTAS', 'PREVIA_AD', 'EXECUCAO_AD', 'RECONCILIACAO_AD'
 
                 ];
 
@@ -419,6 +419,10 @@ final class RepositorioDeOperacoes {
                 }
 
                 $estado['auditoria'][] = [
+
+                    'execucao_id' => $rascunho['resultado_ad']['execucao_id'] ?? null,
+
+                    'estado_ad' => $rascunho['resultado_ad']['estado'] ?? null,
 
                     'campos_alterados' => $campos,
 

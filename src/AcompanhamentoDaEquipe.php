@@ -98,8 +98,6 @@ final class AcompanhamentoDaEquipe {
 
         array $contexto,
 
-        array $categorias,
-
         ?int $tecnico,
 
         bool $historico,

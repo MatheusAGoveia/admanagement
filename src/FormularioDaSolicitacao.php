@@ -4,6 +4,8 @@ namespace GlpiPlugin\Admanagement;
 
 use Html;
 
+use Glpi\RichText\RichText;
+
 /**
  * Mostra a fila e os formulários em PHP, escapando os textos vindos dos dados.
  */
@@ -22,7 +24,11 @@ final class FormularioDaSolicitacao {
 
         string $url_revisao,
 
-        ?int $chamado_selecionado = null
+        ?int $chamado_selecionado = null,
+
+        array $resumos = [],
+
+        string $url_fila = ''
 
     ): void {
 
@@ -32,7 +38,7 @@ final class FormularioDaSolicitacao {
 
         echo '<div class="contas-cabecalho"><div><h2 id="contas-titulo-fila">Chamados pendentes</h2>';
 
-        echo '<p>Selecione para importar e revisar os dados.</p></div>';
+        echo '<p>Confira o serviço e os dados antes de importar.</p></div>';
 
         echo '<span class="contas-etiqueta" title="Chamados nesta página">' . count($chamados) . '</span></div>';
 
@@ -42,7 +48,7 @@ final class FormularioDaSolicitacao {
 
         if ($chamados === []) {
 
-            echo '<div class="contas-vazio">Nenhum chamado foi encontrado nesta página para seu papel, setores, atribuições e entidades autorizadas.</div>';
+            echo '<div class="contas-vazio">Nenhum chamado com vínculo de rede no FormManager foi encontrado nesta página para seu perfil e entidades.</div>';
 
         }
 
@@ -68,15 +74,33 @@ final class FormularioDaSolicitacao {
 
             echo '<div class="contas-item-topo"><strong>#' . $chamado_id . '</strong>';
 
-            echo '<span class="contas-etiqueta">Solicitação</span></div>';
+            $resumo = $resumos[$chamado_id] ?? ResumoDaSolicitacao::identificarServico('');
+
+            echo '<span class="contas-etiqueta contas-servico-' . htmlescape($resumo['classe']) . '">'
+
+                . htmlescape($resumo['rotulo']) . '</span></div>';
 
             echo '<p class="contas-titulo-chamado">' . htmlescape($chamado['name']) . '</p>';
 
-            echo '<p class="contas-metadados">Categoria #'
+            echo '<p class="contas-servico-descricao">' . htmlescape($resumo['descricao']) . '</p>';
 
-                . $chamado['itilcategories_id']
+            // A consulta usa GET e permanece separada da importação que cria o trabalho da sessão.
 
-                . ' · Estado: '
+            if ($url_fila !== '') {
+
+                $separador = str_contains($url_fila, '?') ? '&' : '?';
+
+                echo '<a class="btn btn-outline-secondary btn-sm w-100 mb-2" href="'
+
+                    . htmlescape($url_fila . $separador . 'chamado=' . $chamado_id)
+
+                    . '"' . ($chamado_id === $chamado_selecionado ? ' aria-current="true"' : '')
+
+                    . '>Ver dados da solicitação</a>';
+
+            }
+
+            echo '<p class="contas-metadados">Estado: '
 
                 . htmlescape((string) \Ticket::getStatus((int) $chamado['status']))
 
@@ -96,7 +120,7 @@ final class FormularioDaSolicitacao {
 
                 echo Html::hidden('chamado_id', ['value' => $chamado_id]);
 
-                echo '<button class="btn btn-outline-primary btn-sm w-100" name="acao" value="importar">Importar / continuar revisão</button>';
+                echo '<button class="btn btn-outline-primary btn-sm w-100" name="acao" value="importar">Importar e continuar</button>';
 
                 // O helper fecha o formulário; o GLPI 12 valida a origem no listener nativo.
 
@@ -113,6 +137,311 @@ final class FormularioDaSolicitacao {
     }
 
     /**
+     * Mostra a origem vinculada sem importar trabalho nem oferecer execução de efeitos no AD.
+     */
+
+    public static function mostrarPrevia(
+
+        array $chamado,
+
+        array $resumo,
+
+        string $url_revisao,
+
+        ?string $impedimento = null
+
+    ): void {
+
+        $origem = $resumo['formulario'];
+
+        echo '<section class="contas-cartao contas-previa" aria-labelledby="contas-titulo-previa">';
+
+        echo '<div class="contas-cabecalho"><div class="contas-item-topo"><h2 id="contas-titulo-previa">Dados da solicitação #'
+
+            . (int) $chamado['id'] . '</h2><span class="contas-etiqueta contas-servico-'
+
+            . htmlescape($resumo['classe']) . '">' . htmlescape($resumo['rotulo']) . '</span></div>';
+
+        echo '<p class="contas-subtitulo">' . htmlescape($resumo['descricao']) . '</p></div><div class="contas-corpo">';
+
+        // Sem origem única, mostra o impedimento sem escolher ou expor os dados de um formulário.
+
+        if ($origem === null) {
+
+            echo '<p class="alert alert-warning">' . htmlescape($resumo['erro'] ?? 'Origem não confirmada.') . '</p></div></section>';
+
+            return;
+
+        }
+
+        echo '<div class="contas-origem"><span>Formulário <strong>#' . (int) $origem['id'] . '</strong></span>';
+
+        echo '<span>Serviço informado: <strong>' . htmlescape($resumo['servico_origem']) . '</strong></span>';
+
+        echo '<span>' . (($origem['status'] ?? null) === 3 ? 'Aprovação confirmada na origem' : 'Aprovação não confirmada') . '</span></div>';
+
+        $tem_original = self::mostrarFormularioOriginal($chamado);
+
+        // Os dados atuais continuam consultáveis, mas o formulário original ocupa a apresentação principal.
+
+        if ($tem_original) {
+
+            echo '<details class="contas-origem-completa mt-3"><summary>Dados atuais do formulário para importação</summary>';
+
+        } else {
+
+            // Conteúdo ausente não autoriza fabricar o layout ou o trâmite do chamado.
+
+            echo '<p class="alert alert-info">O chamado não possui apresentação original disponível. Confira abaixo os dados atuais do formulário.</p>';
+
+        }
+
+        echo '<dl class="contas-dados-origem">';
+
+        // O resumo destaca os campos principais; a seção completa abaixo acompanha as colunas reais.
+
+        foreach ([
+
+            'name' => 'Nome civil',
+
+            'nome_social' => 'Nome social',
+
+            'matricula' => 'Matrícula',
+
+            'vinculo' => 'Vínculo',
+
+            'usuario_rede' => 'Conta informada',
+
+            'cargo' => 'Cargo',
+
+            'email' => 'E-mail',
+
+            'telefone' => 'Telefone',
+
+            'celular' => 'Celular',
+
+            'locations_id' => 'Setor da origem (ID)',
+
+        ] as $campo => $rotulo) {
+
+            self::mostrarDadoDaOrigem($origem, $campo, $rotulo);
+
+        }
+
+        echo '</dl>';
+
+        self::mostrarCamposDaOrigem($origem);
+
+        // Observações são texto da solicitação, nunca HTML confiável ou instruções executáveis.
+
+        if (isset($origem['observacao']) && is_string($origem['observacao']) && trim($origem['observacao']) !== '') {
+
+            echo '<h3 class="contas-subtitulo">Observações da solicitação</h3><p class="contas-observacao">'
+
+                . htmlescape(mb_substr($origem['observacao'], 0, 4000, 'UTF-8')) . '</p>';
+
+        }
+
+        echo '<h3 class="contas-subtitulo mt-3">Pastas solicitadas</h3>';
+
+        try {
+
+            // Coluna ausente não comprova que nenhuma pasta tenha sido solicitada.
+
+            if (!array_key_exists('pastas_rede_json', $origem)) {
+
+                throw new \DomainException('Informação de pastas não disponível na origem. Revise antes de definir o script.');
+
+            }
+
+            $pastas = BuscaDePastas::extrairSolicitadas($origem['pastas_rede_json']);
+
+            // A prévia explica a sugestão que a importação inicial aplicará, sem gravar a revisão.
+
+            if ($pastas === []) {
+
+                echo '<p class="contas-nota">Nenhuma pasta foi solicitada. Script sugerido na importação: <strong>generico.bat</strong>.</p>';
+
+            }
+
+            // Caminho e permissão permanecem associados; esta lista não anuncia grupos já encontrados no AD.
+
+            foreach ($pastas as $pasta) {
+
+                echo '<div class="contas-origem"><span>' . htmlescape($pasta['permissao'])
+
+                    . '</span><span>' . htmlescape($pasta['caminho']) . '</span></div>';
+
+            }
+
+        } catch (\DomainException $erro) {
+
+            // Falha da informação de pastas não vira lista vazia ou script padrão confirmado.
+
+            echo '<p class="alert alert-warning">' . htmlescape($erro->getMessage()) . '</p>';
+
+        }
+
+        // Fecha somente a consulta complementar; o botão de continuidade permanece sempre visível.
+
+        if ($tem_original) {
+
+            echo '</details>';
+
+        }
+
+        // Uma origem consultável pode continuar impedida para importação, por aprovação ou outra regra.
+
+        if ($impedimento !== null) {
+
+            echo '<p class="alert alert-warning mt-3">Importação indisponível: ' . htmlescape($impedimento) . '</p>';
+
+        } else {
+
+            // O POST continua passando pelo controlador que relê origem e autorização antes de importar.
+
+            echo '<form method="post" action="' . htmlescape($url_revisao) . '" class="contas-rodape">';
+
+            echo Html::hidden('chamado_id', ['value' => $chamado['id']]);
+
+            echo '<span class="contas-nota">Conferir os dados não importou nem executou a solicitação.</span>';
+
+            echo '<button class="btn btn-primary" name="acao" value="importar">Importar e continuar</button>';
+
+            Html::closeForm();
+
+        }
+
+        echo '</div></section>';
+
+    }
+
+    /** Apresenta a descrição original com o sanitizador do GLPI, preservando o layout sem executar o formmanager. */
+    private static function mostrarFormularioOriginal(array $chamado): bool {
+
+        $conteudo = $chamado['content'] ?? '';
+
+        // A ausência do conteúdo precisa permanecer distinta de um formulário original confirmado.
+        if (!is_string($conteudo) || trim($conteudo) === '') {
+            return false;
+        }
+
+        $html = RichText::getSafeHtml($conteudo);
+
+        // Um conteúdo removido integralmente pelo sanitizador não produz uma prévia aparentemente válida.
+        if (trim($html) === '' || (trim(strip_tags($html)) === '' && !preg_match('/<(?:img|video|audio|table|hr)\b/i', $html))) {
+            return false;
+        }
+
+        echo '<p class="contas-nota">Formulário registrado no chamado. Ao importar, serão consultados os dados atuais da solicitação.</p>';
+        echo '<div class="contas-formulario-original rich_text_container" aria-label="Formulário original do chamado">' . $html . '</div>';
+
+        return true;
+    }
+
+    /**
+     * Distingue campo ausente, valor vazio e informação disponível, escapando seu conteúdo.
+     */
+
+    private static function mostrarDadoDaOrigem(array $origem, string $campo, string $rotulo): void {
+
+        $valor = 'Não disponível na origem';
+
+        // Campos opcionais inexistentes não recebem um valor inventado para completar o cadastro.
+
+        if (array_key_exists($campo, $origem)) {
+
+            $dado = $origem[$campo];
+
+            $valor = is_scalar($dado) && trim((string) $dado) !== '' ? (string) $dado : 'Não informado';
+
+            // Zero no catálogo de localizações não identifica um setor cadastrado.
+
+            if ($campo === 'locations_id' && ($dado === 0 || $dado === '0')) {
+
+                $valor = 'Não informado';
+
+            }
+
+        }
+
+        echo '<div><dt>' . htmlescape($rotulo) . '</dt><dd>' . htmlescape($valor) . '</dd></div>';
+
+    }
+
+    /** Mostra cada coluna da origem como consulta, sem campos POST nem cópia para a revisão. */
+    public static function mostrarCamposDaOrigem(array $origem): void {
+
+        // O aviso é metadado do leitor, não uma coluna do formulário.
+        unset($origem['avisos_estrutura']);
+
+        echo '<details class="contas-origem-completa mt-3"><summary>Todos os campos do formulário (' . count($origem) . ') — somente leitura</summary>';
+        echo '<p class="contas-nota mt-2">Dados pessoais da solicitação selecionada. As correções de trabalho não alteram esta origem. Campos de credencial ficam protegidos.</p>';
+        echo '<dl class="contas-dados-origem">';
+
+        // Nenhuma nova coluna da origem depende de uma alteração no layout para ser consultada.
+        foreach ($origem as $campo => $dado) {
+            $valor = $dado === null ? 'Não informado (nulo)' : (string) $dado;
+
+            // Um campo vazio difere de um campo ausente e conserva a indicação do banco.
+            if ($valor === '') {
+                $valor = 'Não informado (vazio)';
+            }
+
+            // Conteúdo estruturado continua sendo texto; nunca vira HTML ou instrução executável.
+            if (str_ends_with((string) $campo, '_json') && is_string($dado)) {
+                $estrutura = json_decode($dado, true);
+
+                // JSON inválido continua visível exatamente como foi recebido, sem lista inventada.
+                if (json_last_error() === JSON_ERROR_NONE) {
+                    $valor = json_encode($estrutura, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+                }
+            }
+
+            // A leitura abrangente não deve revelar uma credencial adicionada futuramente à origem.
+            if (preg_match('/senha|password|passwd|secret|token|credential|credencial|private_key/i', (string) $campo)) {
+                $valor = 'Conteúdo protegido';
+            }
+
+            echo '<div><dt>' . htmlescape((string) $campo) . '</dt><dd class="contas-valor-origem">' . htmlescape($valor) . '</dd></div>';
+        }
+
+        echo '</dl></details>';
+    }
+
+    /** Permite corrigir o vínculo e apresenta somente a validade derivada da política confirmada. */
+    private static function mostrarVinculo(array $rascunho): void {
+
+        $vinculo = (string) ($rascunho['vinculo'] ?? '');
+        $normalizado = null;
+        $descricao = 'Defina um vínculo reconhecido. Criação e renovação ficam bloqueadas sem essa informação.';
+
+        try {
+            $regra = PoliticaDeRenovacao::regraDoVinculo($vinculo);
+            $normalizado = $regra['vinculo'];
+            $descricao = $regra['descricao'];
+        } catch (\DomainException) {
+            // O valor desconhecido da origem permanece indicado até a decisão explícita do técnico.
+        }
+
+        echo '<div class="contas-campos"><div class="contas-campo"><label for="vinculo">Vínculo — obrigatório para criar e renovar</label><select class="form-select" id="vinculo" name="vinculo">';
+        echo '<option value=""' . ($vinculo === '' ? ' selected' : '') . '>Selecione o vínculo</option>';
+
+        // Vínculo não reconhecido não deve ser convertido silenciosamente para o primeiro prazo da lista.
+        if ($normalizado === null && $vinculo !== '') {
+            echo '<option value="' . htmlescape($vinculo) . '" selected>Revisar: ' . htmlescape($vinculo) . '</option>';
+        }
+
+        // Todas as opções compartilham a mesma política usada no servidor e nos lotes.
+        foreach (['ESTAGIARIO' => 'Estagiário', 'CONTRATO' => 'Contratado', 'COMISSIONADO' => 'Comissionado', 'EFETIVO' => 'Efetivo'] as $valor => $rotulo) {
+            echo '<option value="' . $valor . '"' . ($normalizado === $valor ? ' selected' : '') . '>' . $rotulo . '</option>';
+        }
+
+        echo '</select></div><div class="contas-campo"><label>Validade da conta pelo vínculo</label><p class="form-control-plaintext">' . htmlescape($descricao) . '</p>';
+        echo '<p class="contas-nota">Renovação: vencida ou até 90 dias do vencimento; exceções exigem revisão manual. Não altera a política de senha.</p></div></div>';
+    }
+
+    /**
      * Apresenta origem e dados de trabalho, sem transformar salvar revisão em autorização de AD.
      */
 
@@ -120,7 +449,9 @@ final class FormularioDaSolicitacao {
 
         array $rascunho,
 
-        string $url_revisao
+        string $url_revisao,
+
+        ?array $funcoes = null
 
     ): void {
 
@@ -146,6 +477,12 @@ final class FormularioDaSolicitacao {
 
             $titulo_operacao = 'Bloqueio de acesso';
 
+        }
+
+        // O atendimento de pastas tem efeito e título próprios, sem herdar a apresentação de renovação.
+        if ($rascunho['tipo'] === 'pastas') {
+            $nome_operacao = 'Acesso a pastas';
+            $titulo_operacao = 'Solicitar acesso à pasta de rede';
         }
 
         // O formulário permanece separado dos POSTs da fila e do descarte do rascunho.
@@ -188,65 +525,63 @@ final class FormularioDaSolicitacao {
 
         echo '<div class="contas-campo">';
 
-        self::mostrarUsoDoNome($rascunho);
+        // O acesso a pastas não compõe nem renomeia o login existente.
+        if ($rascunho['tipo'] !== 'pastas') {
+            self::mostrarUsoDoNome($rascunho);
+        }
 
         echo '</div></div>';
 
-        self::mostrarCampo('vinculo', 'Vínculo (obrigatório para renovar)', $rascunho['vinculo'] ?? '', 80);
+        // Acesso a pastas conserva o vínculo informado, mas não solicita prazo de contrato ou estágio.
+        if ($rascunho['tipo'] !== 'pastas') {
+            self::mostrarVinculo($rascunho);
+        }
 
-        ApresentacaoDePastas::mostrar($rascunho);
+        if ($funcoes === null || isset($funcoes['pastas'])) {
+            ApresentacaoDePastas::mostrar($rascunho);
+        }
 
         // A composição de login é exibida separadamente dos dados de domínio e OU.
 
         self::mostrarLogin($rascunho);
 
-        // Os campos manuais aceitam mais de uma linha, mas não executam seus valores.
+        // O serviço de pastas usa apenas conta, caminhos e grupos; campos de outros atendimentos ficam omitidos.
+        if ($rascunho['tipo'] !== 'pastas') {
 
-        echo '<h3 class="contas-subtitulo">Preenchimento manual</h3><div class="contas-campos">';
+            // Os campos manuais aceitam mais de uma linha, mas não executam seus valores.
 
-        // Mantém a chave das revisões existentes e apresenta o campo manual como Setor.
+            echo '<h3 class="contas-subtitulo">Preenchimento manual</h3><div class="contas-campos">';
 
-        self::mostrarCampo('grupos', 'Setor', $rascunho['grupos'], 2000, true);
+            // Mantém a chave das revisões existentes e apresenta o campo manual como Setor.
 
-        self::mostrarCampo('scripts', 'Scripts', $rascunho['scripts'], 500, true);
+            self::mostrarCampo('grupos', 'Setor', $rascunho['grupos'], 2000, true);
 
-        self::mostrarCampo(
-
-            'pastas',
-
-            'Pastas e permissões propostas (sem aplicação automática)',
-
-            $rascunho['pastas'] ?? '',
-
-            2000,
-
-            true
-
-        );
-
-        // A validade da renovação é calculada na prévia; texto livre continua apenas na criação pendente.
-
-        if ($rascunho['tipo'] === 'criacao') {
+            self::mostrarCampo('scripts', 'Scripts', $rascunho['scripts'], 500, true);
 
             self::mostrarCampo(
 
-                'validade_proposta',
+                'pastas',
 
-                'Validade proposta (regra definitiva pendente)',
+                'Pastas e permissões propostas (sem aplicação automática)',
 
-                $rascunho['validade_proposta'] ?? '',
+                $rascunho['pastas'] ?? '',
 
-                120
+                2000,
+
+                true
 
             );
 
+            // A regra de validade aparece junto ao vínculo; uma data livre nunca a substitui.
+
+            if ($funcoes === null || isset($funcoes['consultas_ad'])) {
+                echo '<button class="btn btn-outline-primary mt-2" name="acao" value="consultar_diretorio">Consultar login e duplicidades no AD configurado</button>';
+                ApresentacaoDeConsultas::mostrar($rascunho);
+            }
+
+            echo '</div><p class="contas-nota">Setor e Scripts são dados de trabalho. Não são aplicados ao AD nem executados como scripts.</p>';
+
         }
-
-        echo '<button class="btn btn-outline-primary mt-2" name="acao" value="consultar_diretorio">Consultar login e duplicidades no AD configurado</button>';
-
-        ApresentacaoDeConsultas::mostrar($rascunho);
-
-        echo '</div><p class="contas-nota">Setor e Scripts são dados de trabalho. Não são aplicados ao AD nem executados como scripts.</p>';
 
         echo '<div class="contas-rodape"><span class="contas-nota">Salvar mantém suas correções para continuar a revisão.</span>';
 
@@ -258,7 +593,7 @@ final class FormularioDaSolicitacao {
 
         // Só a criação exige escolher uma OU de destino; renovar e bloquear preservam a OU atual.
 
-        if ($rascunho['tipo'] === 'criacao') {
+        if ($rascunho['tipo'] === 'criacao' && ($funcoes === null || isset($funcoes['consultas_ad']))) {
 
             DestinoDaOperacao::mostrar($rascunho);
 

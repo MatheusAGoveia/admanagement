@@ -202,9 +202,9 @@ final class PoliticaDeLogin {
 
     ): bool {
 
-        // Mantém o tamanho máximo aceito pela verificação inicial.
+        // Mantém compatibilidade do sAMAccountName; nomes longos exigem escolha manual, sem truncamento.
 
-        if (strlen($login) > 64) {
+        if (strlen($login) > 20) {
 
             return false;
 

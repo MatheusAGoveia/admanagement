@@ -174,7 +174,7 @@ final class ConfiguracaoDeVisibilidade {
 
     public static function alterar(array $entrada): void {
 
-        AcessoGlpi::exigirConfiguracao();
+        AcessoGlpi::exigirAdministracaoDaFuncao('config_setores');
 
         $atual = self::consultar();
 
@@ -466,7 +466,7 @@ final class ConfiguracaoDeVisibilidade {
 
     public static function restaurar(array $entrada): void {
 
-        AcessoGlpi::exigirConfiguracao();
+        AcessoGlpi::exigirAdministracaoDaFuncao('config_setores');
 
         // O administrador confirma exatamente o documento que viu na tela.
 

@@ -14,9 +14,41 @@ final class PoliticaDeRenovacao {
         return match (IdentidadeDoDiretorio::normalizarNome($vinculo)) {
             'CONTRATO', 'CONTRATADO' => 'CONTRATO',
             'ESTAGIARIO' => 'ESTAGIARIO',
+            'COMISSIONADO' => 'COMISSIONADO',
+            'EFETIVO' => 'EFETIVO',
             // Vínculos não homologados precisam de correção explícita do técnico.
-            default => throw new DomainException('Informe vínculo CONTRATO ou ESTAGIÁRIO para renovar.'),
+            default => throw new DomainException('Vínculo obrigatório para criar ou renovar: estagiário, contratado, comissionado ou efetivo.'),
         };
+    }
+
+    /** Informa a regra única de validade, sem aceitar uma data livre em substituição ao vínculo. */
+    public static function regraDoVinculo(string $vinculo): array {
+        $normalizado = self::normalizarVinculo($vinculo);
+
+        return match ($normalizado) {
+            'ESTAGIARIO' => ['vinculo' => $normalizado, 'meses' => 6, 'descricao' => 'Estagiário: 6 meses'],
+            'EFETIVO' => ['vinculo' => $normalizado, 'meses' => 0, 'descricao' => 'Efetivo: conta nunca expira'],
+            'COMISSIONADO' => ['vinculo' => $normalizado, 'meses' => 12, 'descricao' => 'Comissionado: 1 ano'],
+            'CONTRATO' => ['vinculo' => $normalizado, 'meses' => 12, 'descricao' => 'Contratado: 1 ano'],
+        };
+    }
+
+    /** Calcula o prazo desde a data-base aprovada, sem habilitar a execução de criação. */
+    public static function proporCriacao(string $vinculo, DateTimeImmutable $base): array {
+        $regra = self::regraDoVinculo($vinculo);
+        // Efetivo altera somente a expiração da conta; a política de senha é independente.
+        if ($regra['meses'] === 0) {
+            return ['estado' => 'PRONTO', 'nova' => '0', 'data' => 'Nunca expira', 'vinculo' => $regra['vinculo']];
+        }
+
+        $primeiro = $base->modify('first day of this month')->modify('+' . $regra['meses'] . ' months');
+        $dia = min((int) $base->format('d'), (int) $primeiro->format('t'));
+        $nova = $base->setDate((int) $primeiro->format('Y'), (int) $primeiro->format('m'), $dia);
+
+        return [
+            'estado' => 'PRONTO', 'nova' => self::paraFiletime($nova),
+            'data' => $nova->format('Y-m-d H:i:s'), 'vinculo' => $regra['vinculo'],
+        ];
     }
 
     /** Converte um instante em FileTime sem arredondamento por ponto flutuante. */
@@ -49,22 +81,21 @@ final class PoliticaDeRenovacao {
     public static function propor(string $filetime, string $vinculo, DateTimeImmutable $agora): array {
         $vinculo = self::normalizarVinculo($vinculo);
         $anterior = self::deFiletime($filetime);
-        // Uma conta que nunca expira não precisa receber uma nova expiração.
+        // Prazo temporário em conta sem expiração é exceção, não uma autorização para converter.
         if ($anterior === null) {
-            return ['estado' => 'SEM_EXPIRACAO', 'detalhe' => 'Conta sem expiração. Nenhuma renovação necessária.'];
+            return $vinculo === 'EFETIVO'
+                ? ['estado' => 'SEM_EXPIRACAO', 'detalhe' => 'Efetivo com conta sem expiração. Nenhuma renovação necessária.']
+                : ['estado' => 'REVISAO_MANUAL', 'detalhe' => 'Conta sem expiração com vínculo temporário. Exceção exige revisão manual; operação bloqueada.'];
         }
         // Preserva a janela inclusiva, sem arredondar o restante para dias inteiros.
         if ($anterior > $agora->modify('+90 days')) {
-            return ['estado' => 'FORA_DO_PRAZO', 'detalhe' => 'A conta vence em mais de 90 dias.'];
+            return $vinculo === 'EFETIVO'
+                ? ['estado' => 'REVISAO_MANUAL', 'detalhe' => 'Efetivo com vencimento fora da janela de 90 dias. Exceção exige revisão manual; operação bloqueada.']
+                : ['estado' => 'FORA_DO_PRAZO', 'detalhe' => 'A conta vence em mais de 90 dias.'];
         }
         $base = $anterior > $agora ? $anterior : $agora;
-        $meses = $vinculo === 'CONTRATO' ? 12 : 6;
-        $primeiro = $base->modify('first day of this month')->modify('+' . $meses . ' months');
-        $dia = min((int) $base->format('d'), (int) $primeiro->format('t'));
-        $nova = $base->setDate((int) $primeiro->format('Y'), (int) $primeiro->format('m'), $dia);
-        return [
-            'estado' => 'PRONTO', 'anterior' => $filetime, 'nova' => self::paraFiletime($nova),
-            'data' => $nova->format('Y-m-d H:i:s'), 'vinculo' => $vinculo,
+        return self::proporCriacao($vinculo, $base) + [
+            'anterior' => $filetime,
             'detalhe' => 'Validade proposta. Revise a conta antes de confirmar.',
         ];
     }

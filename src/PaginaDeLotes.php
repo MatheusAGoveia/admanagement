@@ -9,7 +9,8 @@ final class PaginaDeLotes {
     public static function mostrar(?array $estado, array $historico, string $url, array $lotes = [], ?int $historico_id = null, string $novo_desafio = ''): void {
         echo '<section class="contas-cartao"><div class="contas-cabecalho"><h2>Importar lote</h2></div><div class="contas-corpo">';
         echo '<p>Envie XLSX com uma aba ou CSV UTF-8. Colunas: <strong>CPF, nome, objetivo</strong> e <strong>vínculo</strong> nas renovações. Objetivo: renovar ou bloquear. Até 500 linhas e 2 MiB.</p>';
-        echo '<p class="contas-nota">A busca consulta os dois domínios. Mais de uma conta com o mesmo nome bloqueia a linha. Lotes são independentes de chamados.</p>';
+        echo '<p class="contas-nota">Vínculos de renovação: estagiário (6 meses), contratado ou comissionado (1 ano), efetivo (conta nunca expira). Sem vínculo reconhecido a linha fica bloqueada. A janela de 90 dias permanece; exceções exigem revisão manual.</p>';
+        echo '<p class="contas-nota">A busca consulta todos os domínios cadastrados. Mais de uma conta com o mesmo nome bloqueia a linha. Lotes são independentes de chamados.</p>';
         echo '<form method="post" enctype="multipart/form-data" action="' . htmlescape($url) . '"><div class="input-group"><input class="form-control" type="file" name="planilha" accept=".csv,.xlsx" required><button class="btn btn-primary" name="acao" value="importar">Importar para revisão</button></div>';
         echo \Html::hidden('novo_desafio', ['value' => $novo_desafio]);
         echo '<details class="mt-2"><summary>Novo atendimento para uma planilha já utilizada</summary><label class="form-check mt-2"><input type="checkbox" class="form-check-input" name="novo_atendimento" value="1"> Iniciar outra solicitação independente. Sem marcar, o mesmo conteúdo retoma o lote original.</label><p class="contas-nota">Use apenas para uma necessidade posterior. Contas e regras serão consultadas novamente; importar não executa AD.</p></details>';
@@ -46,7 +47,7 @@ final class PaginaDeLotes {
             return;
         }
         echo '<section class="contas-cartao mt-3"><div class="contas-cabecalho"><div><h2>Revisão do lote #' . $estado['id'] . '</h2><p>' . count($estado['linhas']) . ' linhas · revisão ' . $estado['revisao'] . '</p></div></div><div class="contas-corpo">';
-        echo '<form method="post" action="' . htmlescape($url) . '"><button class="btn btn-outline-primary mb-3" name="acao" value="consultar">Consultar os dois domínios</button> <button class="btn btn-outline-secondary mb-3" name="acao" value="exportar">Exportar revisão</button>';
+        echo '<form method="post" action="' . htmlescape($url) . '"><button class="btn btn-outline-primary mb-3" name="acao" value="consultar">Consultar domínios cadastrados</button> <button class="btn btn-outline-secondary mb-3" name="acao" value="exportar">Exportar revisão</button>';
         echo \Html::hidden('revisao', ['value' => $estado['revisao']]);
         echo '<div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>Selecionar</th><th>Pessoa</th><th>Objetivo</th><th>Vínculo</th><th>Conta / domínio</th><th>Proposta</th><th>Situação</th></tr></thead><tbody>';
         // A tabela preserva os erros da planilha e os resultados específicos de cada transação.
@@ -55,6 +56,11 @@ final class PaginaDeLotes {
             $resultado = $linha['resultado'] ?? [];
             $situacao = $resultado['estado'] ?? $previa['estado'] ?? ($linha['erros'] === [] ? 'AGUARDANDO_CONSULTA' : 'PLANILHA_INVALIDA');
             $pronta = $linha['erros'] === [] && $situacao === 'PRONTO' && ($previa['expira'] ?? 0) > time();
+            // Conexões de leitura permitem consultar a proposta, mas não selecionar a linha para escrita.
+            if ($pronta && (ConfiguracaoDoDiretorio::obter((int) $previa['conta']['dominio'])['somente_leitura'] ?? true)) {
+                $pronta = false;
+                $situacao = 'SOMENTE_LEITURA';
+            }
             echo '<tr><td><input class="form-check-input" type="checkbox" name="linhas[]" value="' . $indice . '"' . ($pronta ? '' : ' disabled') . '></td>';
             echo '<td><strong>' . htmlescape($linha['nome']) . '</strong><br><small>Linha ' . $linha['linha'] . ' · CPF ***.***.***-' . htmlescape(substr($linha['cpf'], -2)) . '</small></td>';
             echo '<td>' . htmlescape($linha['tipo']) . '</td><td>' . htmlescape($linha['vinculo']) . '</td>';
@@ -62,12 +68,8 @@ final class PaginaDeLotes {
             echo '<td>' . htmlescape($previa['validade']['data'] ?? ($pronta ? 'Desativar conta' : '')) . '</td><td><strong>' . htmlescape($situacao) . '</strong>';
             $detalhes = array_merge($linha['erros'], [$resultado['detalhe'] ?? $previa['detalhe'] ?? '']);
             // CPF vazio gera um efeito adicional que precisa ficar visível antes da confirmação.
-            if ($pronta && $linha['tipo'] === 'renovacao' && trim($previa['conta']['cpf']) === '') {
-                $detalhes[] = 'Preencher e confirmar CPF vazio antes de renovar. Método: ' . $previa['metodo'] . '.';
-                // Nome único não deve aparecer como CPF já conferido no AD.
-                if ($previa['metodo'] === 'NOME_UNICO') {
-                    $detalhes[] = 'O CPF informado na planilha não foi conferido no AD.';
-                }
+            if ($pronta && $linha['tipo'] === 'renovacao' && $previa['metodo'] === 'NOME_UNICO') {
+                $detalhes[] = 'Preencher CPF antes de renovar. A conta foi identificada pelo nome completo único.';
             }
             echo '<br><small>' . htmlescape(implode(' ', $detalhes)) . '</small></td></tr>';
         }

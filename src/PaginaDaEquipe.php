@@ -20,9 +20,8 @@ final class PaginaDaEquipe {
 
         global $DB;
 
-        $contexto = AcessoGlpi::obterContextoDoTecnico();
-
-        $configuracao = ConfiguracaoDaFila::consultar();
+        $tela = $historico ? 'historico' : 'overview';
+        $contexto = AcessoGlpi::obterContextoDoTecnico($tela);
 
         $tecnico = null;
 
@@ -56,8 +55,6 @@ final class PaginaDaEquipe {
 
                 $contexto,
 
-                $configuracao['categorias_itil'],
-
                 $tecnico,
 
                 $historico,
@@ -83,8 +80,6 @@ final class PaginaDaEquipe {
             http_response_code(500);
 
         }
-
-        $tela = $historico ? 'historico' : 'overview';
 
         $titulo = $historico ? 'Histórico de chamados' : 'Visão geral dos chamados';
 

@@ -27,21 +27,12 @@ final class OperadorDoDiretorio {
             : Closure::fromCallable($escritor);
     }
 
-    /** Exige cobertura dos dois domínios; nenhuma falha se transforma em nome único ou conta ausente. */
+    /** Exige cobertura completa para que uma falha não vire nome único ou conta ausente. */
     public function consultarCatalogo(): array {
         $dominios = ConfiguracaoDoDiretorio::consultar();
-        // A regra confirmada exige os dois domínios, não apenas aquele que estiver acessível.
-        if (count($dominios) !== 2) {
-            throw new DomainException('Configure os dois domínios LDAP antes de preparar renovação ou bloqueio.');
-        }
-        $raizes = [];
-        // Dois cadastros da mesma raiz não representam cobertura dos dois domínios.
-        foreach ($dominios as $dominio) {
-            $raizes[] = strtolower(preg_replace('/\s*,\s*/', ',', (string) ($dominio['base_dn'] ?? '')));
-        }
-        // A confirmação efetiva da raiz ocorre no leitor antes de sua varredura.
-        if (count(array_unique($raizes)) !== 2 || in_array('', $raizes, true)) {
-            throw new DomainException('Configure raízes distintas para os dois domínios antes da consulta.');
+        // Cada conexão cadastrada participa, com ao menos dois domínios de raízes distintas.
+        if (!VerificadorDoDiretorio::temDominiosDistintos($dominios)) {
+            throw new DomainException('Configure ao menos dois domínios LDAP com raízes distintas antes de preparar a operação.');
         }
         $contas = [];
         // Catálogo existe só nesta requisição; não vira inventário durável de pessoas.
@@ -56,11 +47,15 @@ final class OperadorDoDiretorio {
     /** Produz uma prévia de cinco minutos sem escrever no AD, inclusive no preenchimento de CPF. */
     public function preparar(array $pessoa, array $origem, array $contexto, ?array $catalogo = null, ?DateTimeImmutable $agora = null): array {
         $agora ??= new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo'));
-        $catalogo ??= $this->consultarCatalogo();
         // Somente os dois serviços novos de escrita podem utilizar este executor.
         if (!in_array($pessoa['tipo'] ?? '', ['renovacao', 'bloqueio'], true)) {
             throw new DomainException('O executor atende somente renovação ou bloqueio. Criação mantém sua revisão própria.');
         }
+        // O vínculo é critério de aceite antes de qualquer consulta ou preparação de renovação.
+        if ($pessoa['tipo'] === 'renovacao') {
+            PoliticaDeRenovacao::normalizarVinculo((string) ($pessoa['vinculo'] ?? ''));
+        }
+        $catalogo ??= $this->consultarCatalogo();
         $identidade = IdentidadeDoDiretorio::avaliar($pessoa, $catalogo);
         // Homônimos são impedidos antes de usar CPF ou login como discriminadores.
         if ($identidade['estado'] !== 'IDENTIFICADA') {
@@ -74,6 +69,7 @@ final class OperadorDoDiretorio {
             return ['estado' => 'SEM_ALTERACAO', 'detalhe' => $pessoa['tipo'] === 'bloqueio' ? 'A conta já está desativada.' : 'Conta desativada não pode ser renovada.'];
         }
         $validade = ['estado' => 'PRONTO'];
+        $preencher_cpf = $pessoa['tipo'] === 'renovacao' && $identidade['metodo'] === 'NOME_UNICO';
         // Bloqueio não precisa nem interpreta prazo de contrato ou estágio.
         if ($pessoa['tipo'] === 'renovacao') {
             $validade = PoliticaDeRenovacao::propor($conta['validade'], (string) ($pessoa['vinculo'] ?? ''), $agora);
@@ -82,19 +78,20 @@ final class OperadorDoDiretorio {
                 return $validade;
             }
             // O esquema precisa comprovar o atributo antes de oferecer seu preenchimento na confirmação.
-            if (trim($conta['cpf']) === '' && !isset($this->esquemas[$conta['dominio']])) {
+            if ($preencher_cpf && !isset($this->esquemas[$conta['dominio']])) {
                 $this->leitores[$conta['dominio']]->conferirAtributoCpf();
                 $this->esquemas[$conta['dominio']] = true;
             }
         }
+        $cpf = IdentidadeDoDiretorio::normalizarCpf($pessoa['cpf']);
         return [
             'estado' => 'PRONTO', 'tipo' => $pessoa['tipo'], 'metodo' => $identidade['metodo'], 'conta' => $conta,
             'dominio_nome' => $dominio['nome'], 'validade' => $validade,
             'instante' => $agora->format('Y-m-d\TH:i:s.uP'), 'dia' => $agora->format('Y-m-d'), 'expira' => time() + 300,
             'desafio' => bin2hex(random_bytes(32)), 'pessoa' => Lote::assinar($pessoa), 'origem' => Lote::assinar($origem),
             'contexto' => RevisaoDaOperacao::assinaturaDoContexto($contexto), 'configuracao' => Lote::assinar($dominios),
-            'assinatura_conta' => Lote::assinar($conta), 'assinatura_cpf' => Lote::assinar(IdentidadeDoDiretorio::normalizarCpf($pessoa['cpf'])),
-            'cpf_para_preencher' => IdentidadeDoDiretorio::normalizarCpf($pessoa['cpf']),
+            'assinatura_conta' => Lote::assinar($conta), 'assinatura_cpf' => Lote::assinar($cpf),
+            'cpf_para_preencher' => $preencher_cpf ? $cpf : '',
         ];
     }
 
@@ -106,7 +103,13 @@ final class OperadorDoDiretorio {
             || !hash_equals($previa['pessoa'], Lote::assinar($pessoa)) || !hash_equals($previa['origem'], Lote::assinar($origem))
             || !hash_equals($previa['contexto'], RevisaoDaOperacao::assinaturaDoContexto($contexto))
             || !hash_equals($previa['configuracao'], Lote::assinar(ConfiguracaoDoDiretorio::consultar()))) {
-            throw new DomainException('A prévia mudou ou expirou. Consulte os dois domínios e revise novamente.');
+            throw new DomainException('A prévia mudou ou expirou. Consulte os domínios cadastrados e revise novamente.');
+        }
+        $dominio_da_previa = ConfiguracaoDoDiretorio::obter((int) $previa['conta']['dominio']);
+
+        // Somente leitura impede reserva e envio, mesmo se alguém fabricar o POST de execução.
+        if (($dominio_da_previa['somente_leitura'] ?? true) !== false) {
+            throw new DomainException('Conexão em modo somente leitura. Operações de alteração no AD estão bloqueadas.');
         }
         $atual = $this->preparar($pessoa, $origem, $contexto, null, new DateTimeImmutable($previa['instante']));
         // Alteração de nome, CPF, login, estado, OU ou validade invalida o alvo revisado.
@@ -127,7 +130,7 @@ final class OperadorDoDiretorio {
             $escritor = ($this->criar_escritor)($dominio);
             $leitor = $this->leitores[$conta['dominio']];
             // Preencher CPF e renovar são efeitos distintos, confirmados e registrados separadamente.
-            if ($pessoa['tipo'] === 'renovacao' && trim($conta['cpf']) === '') {
+            if ($atual['cpf_para_preencher'] !== '') {
                 ExecucaoDoDiretorio::registrarEtapa($reserva, 'CPF_PENDENTE');
                 $enviado = true;
                 $escritor->preencherCpf($conta, $pessoa['cpf']);
@@ -167,10 +170,20 @@ final class OperadorDoDiretorio {
             }
             ExecucaoDoDiretorio::registrarEtapa($reserva, 'CONFIRMADA', 'SUCESSO_COMPROVADO');
             return ['estado' => 'SUCESSO_COMPROVADO', 'execucao_id' => (int) $reserva['id'], 'detalhe' => $pessoa['tipo'] === 'renovacao' ? 'Validade renovada e confirmada no AD.' : 'Conta desativada e confirmada no AD.'];
-        } catch (\Throwable $erro) {
+        } catch (\Throwable) {
             // Não devolve mensagens de infraestrutura, atributos pessoais ou credenciais ao navegador.
             $estado = !$enviado ? 'SEM_ENVIO' : ($cpf_confirmado ? 'PARCIAL' : 'INCERTO');
-            ExecucaoDoDiretorio::registrarEtapa($reserva, 'RECONCILIAR', $estado);
+            // Uma segunda falha de banco não pode esconder a reserva durável anterior ao envio.
+            try {
+                ExecucaoDoDiretorio::registrarEtapa($reserva, 'RECONCILIAR', $estado);
+            } catch (\Throwable) {
+                // O estado final ainda precisa ser comprovado; nunca reenviar LDAP para obter resposta.
+                return [
+                    'estado' => 'INCERTO', 'execucao_id' => (int) $reserva['id'],
+                    'persistencia_confirmada' => false,
+                    'detalhe' => 'O resultado não pôde ser registrado. A tentativa foi preservada; confira por leitura quando o banco estiver disponível. Não repita a operação no AD.',
+                ];
+            }
             return ['estado' => $estado, 'execucao_id' => (int) $reserva['id'], 'detalhe' => 'Operação não confirmada. Verifique o resultado registrado antes de qualquer nova tentativa.'];
         }
     }
@@ -182,7 +195,9 @@ final class OperadorDoDiretorio {
         if (!$modelo->getFromDB($id) || (int) $modelo->fields['users_id'] !== $contexto['tecnico_id']
             || (int) $modelo->fields['entities_id'] !== $contexto['entidade_id']
             || (int) ($modelo->fields['lotes_id'] ?? 0) !== (int) ($origem['lote_id'] ?? 0)
-            || (int) ($modelo->fields['tickets_id'] ?? 0) !== (int) ($origem['chamado_id'] ?? 0)) {
+            || (int) ($modelo->fields['tickets_id'] ?? 0) !== (int) ($origem['chamado_id'] ?? 0)
+            || (int) ($modelo->fields['formularios_id'] ?? 0) !== (int) ($origem['formulario_id'] ?? 0)
+            || ($modelo->fields['tipo'] === 'prorrogacao') !== ($origem['prorrogacao'] ?? false)) {
             throw new DomainException('Esta tentativa não pertence ao contexto autorizado.');
         }
         $registro = $modelo->fields;
@@ -190,6 +205,10 @@ final class OperadorDoDiretorio {
         if (in_array($registro['estado'], ['RESERVADA', 'EM_ANDAMENTO'], true)
             && time() - (int) strtotime($registro['date_mod'] ?? $registro['date_creation'] ?? 'now') < 120) {
             throw new DomainException('A tentativa ainda pode estar em andamento. Aguarde antes de conferir o resultado.');
+        }
+        // O tipo vem do registro autorizado, sem permitir escolher um executor diferente pelo POST.
+        if ($registro['tipo'] === 'pastas') {
+            return (new OperadorDePastas($this->criar_leitor, $this->criar_escritor))->reconciliarRegistro($registro);
         }
         // Resultados integrais já confirmados não precisam de nova leitura nem nova alteração.
         if ($registro['estado'] === 'SUCESSO_COMPROVADO') {
@@ -201,7 +220,10 @@ final class OperadorDoDiretorio {
             throw new DomainException('A configuração dos domínios mudou. Reconciliar exige o destino original.');
         }
         $dominio = ConfiguracaoDoDiretorio::obter((int) $registro['dominio_id']);
-        $conta = ($this->criar_leitor)($dominio)->lerConta($registro['guid'], (int) $registro['dominio_id']);
+        $leitor = ($this->criar_leitor)($dominio);
+        $conta = $registro['tipo'] === 'prorrogacao'
+            ? $leitor->lerContaParaProrrogacao($registro['guid'], (int) $registro['dominio_id'])
+            : $leitor->lerConta($registro['guid'], (int) $registro['dominio_id']);
         $assinatura = Lote::assinar($conta);
         $estado = match ($assinatura) {
             $efeitos['estado_esperado'] => 'SUCESSO_COMPROVADO',

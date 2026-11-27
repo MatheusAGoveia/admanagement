@@ -280,7 +280,31 @@ final class RepositorioDeRascunhos {
     }
 
     /**
-     * Reverte somente o rascunho se a auditoria durável da mesma ação não puder ser gravada.
+     * Preserva o resultado externo antes da auditoria complementar, que não pode desfazer o AD.
+     */
+    public static function salvarResultadoExterno(array $rascunho, int $revisao_esperada, callable $auditar): bool {
+
+        // O resultado vem do coordenador; uma revisão comum não pode usar este caminho de salvamento.
+        if (!is_int($rascunho['resultado_ad']['execucao_id'] ?? null) || $rascunho['resultado_ad']['execucao_id'] < 1) {
+            throw new DomainException('O resultado externo precisa identificar a tentativa durável.');
+        }
+
+        self::salvar($rascunho, $revisao_esperada);
+
+        try {
+            $auditar($rascunho);
+            return true;
+        } catch (\Throwable) {
+            // A reserva no banco continua sendo a prova da tentativa, mesmo se o arquivo de auditoria falhar.
+            $rascunho['auditoria_pendente'] = true;
+            self::gravar($rascunho);
+            return false;
+        }
+
+    }
+
+    /**
+     * Reverte apenas trabalho local; ações com efeito externo usam salvarResultadoExterno.
      */
 
     public static function comAuditoria(
@@ -310,8 +334,6 @@ final class RepositorioDeRascunhos {
             return $acao();
 
         } catch (\Throwable $erro) {
-
-            // Reverte o trabalho local quando a mesma ação não consegue concluir sua auditoria durável.
 
             // Restaura somente as chaves do plugin, preservando tokens e direitos atuais da sessão GLPI.
 

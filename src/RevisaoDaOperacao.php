@@ -342,8 +342,6 @@ final class RevisaoDaOperacao {
 
             $dominios,
 
-            ConfiguracaoDaFila::consultar(),
-
             $rascunho['catalogo_ous'] ?? [],
 
             $rascunho['consultas_logins'] ?? [],
@@ -420,7 +418,7 @@ final class RevisaoDaOperacao {
 
         }
 
-        echo '<p>Execução real bloqueada até definição e homologação dos efeitos de grupos, Scripts, atributos e validade. Não há botão para habilitar escrita.</p></div></section>';
+        echo '<p>Validade definida pelo vínculo. Execução de criação bloqueada até implementação e homologação dos atributos, senha inicial, grupos e Scripts. Não há botão para habilitar escrita.</p></div></section>';
 
     }
 

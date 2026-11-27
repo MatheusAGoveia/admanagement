@@ -16,7 +16,7 @@ use GlpiPlugin\Admanagement\ConsultaDeChamados;
 
 // O kernel do GLPI já carregou a aplicação antes de incluir esta entrada.
 
-$contexto = AcessoGlpi::obterContextoDoTecnico();
+$contexto = AcessoGlpi::obterContextoDoTecnico('auditoria');
 
 global $DB;
 

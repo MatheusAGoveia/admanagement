@@ -17,28 +17,16 @@ final class MenuDaFerramenta {
 
     public static function getMenuContent(): array {
 
-        $pode_acessar = AcessoGlpi::podeAcessar();
-
-        $pode_configurar = AcessoGlpi::podeConfigurar();
-
-        // Sem uma dessas permissões, o plugin não acrescenta entradas ao menu.
-
-        if (!$pode_acessar && !$pode_configurar) {
-
-            return [];
-
+        $funcoes = AcessoGlpi::funcoesAtivas();
+        $administrador = AcessoGlpi::podeConfigurar();
+        $configuracao = array_intersect(array_keys($funcoes), PermissoesDaFerramenta::CONFIGURACOES) !== [];
+        $paginas = array_intersect_key(PermissoesDaFerramenta::PAGINAS, $funcoes);
+        $pagina = $paginas['solicitacoes'] ?? reset($paginas);
+        if ($pagina === false) {
+            $pagina = $configuracao ? 'config.php' : ($administrador ? 'permissoes.php' : null);
         }
-
-        // Quem tem acesso operacional entra na fila; os demais administradores configuram.
-
-        $pagina = '/front/config.php';
-
-        // Direciona o técnico à fila quando o contexto possui acesso operacional.
-
-        if ($pode_acessar) {
-
-            $pagina = '/front/index.php';
-
+        if ($pagina === null) {
+            return [];
         }
 
         // O GLPI atende plugins e marketplace pela rota canônica /plugins/.
@@ -47,7 +35,7 @@ final class MenuDaFerramenta {
 
             'title' => 'ADManagement',
 
-            'page' => EnderecoDaFerramenta::raiz() . $pagina,
+            'page' => EnderecoDaFerramenta::raiz() . '/front/' . $pagina,
 
             'icon' => 'ti ti-users',
 
@@ -55,7 +43,7 @@ final class MenuDaFerramenta {
 
         // O atalho administrativo aparece somente para quem pode alterar a configuração.
 
-        if ($pode_configurar) {
+        if ($configuracao) {
 
             $menu['options']['configuracao'] = [
 
@@ -69,6 +57,13 @@ final class MenuDaFerramenta {
 
             $menu['links']['config'] = EnderecoDaFerramenta::raiz() . '/front/config.php';
 
+        }
+        if ($administrador) {
+            $menu['options']['permissoes'] = [
+                'title' => 'Permissões',
+                'page' => EnderecoDaFerramenta::raiz() . '/front/permissoes.php',
+                'icon' => 'ti ti-lock',
+            ];
         }
 
         return $menu;

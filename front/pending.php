@@ -22,7 +22,7 @@ use GlpiPlugin\Admanagement\ConsultaDeChamados;
 
 // O kernel do GLPI já preparou a aplicação antes de incluir esta entrada.
 
-$contexto = AcessoGlpi::obterContextoDoTecnico();
+$contexto = AcessoGlpi::obterContextoDoTecnico('pendencias');
 
 global $DB;
 
@@ -66,21 +66,12 @@ foreach (RepositorioDeRascunhos::listar($contexto) as $rascunho) {
 
     }
 
-    echo '<p><a href="' . htmlescape(
-
-        EnderecoDaFerramenta::raiz() . '/front/revisao.php?id=' . $rascunho['chamado_id']
-
-    )
-
-        . '">Chamado #'
-
-        . (int) $rascunho['chamado_id']
-
-        . '</a> — '
-
-        . count(RevisorDaOperacao::listarPendencias($rascunho))
-
-        . ' pendência(s). A origem e a autorização serão relidas ao abrir.</p>';
+    $rotulo = 'Chamado #' . (int) $rascunho['chamado_id'];
+    if (isset($contexto['funcoes']['solicitacoes'], $contexto['funcoes'][$rascunho['tipo']])) {
+        $rotulo = '<a href="' . htmlescape(EnderecoDaFerramenta::raiz() . '/front/revisao.php?id=' . $rascunho['chamado_id'])
+            . '">' . $rotulo . '</a>';
+    }
+    echo '<p>' . $rotulo . ' — ' . count(RevisorDaOperacao::listarPendencias($rascunho)) . ' pendência(s).</p>';
 
 }
 

@@ -8,6 +8,11 @@ namespace GlpiPlugin\Admanagement;
 
 final class NomeDistinto {
 
+    /** Normaliza a notação da raiz do domínio para comparar cadastros e o RootDSE. */
+    public static function normalizarBaseDn(string $base): string {
+        return strtolower(preg_replace('/\s*,\s*/', ',', trim($base)));
+    }
+
     /**
      * Retorna o pai separando somente vírgulas que não estão escapadas.
      */

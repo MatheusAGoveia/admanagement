@@ -82,7 +82,13 @@ final class ConfiguracaoOperacional {
 
     ): void {
 
-        AcessoGlpi::exigirConfiguracao();
+        if ($chave === 'diretorios') {
+            AcessoGlpi::exigirAdministracaoDaFuncao('config_ldap');
+        } elseif (in_array($chave, ['visibilidade', 'backup_visibilidade_anterior'], true)) {
+            AcessoGlpi::exigirAdministracaoDaFuncao('config_setores');
+        } else {
+            AcessoGlpi::exigirConfiguracao();
+        }
 
         $json = json_encode($dados, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
 

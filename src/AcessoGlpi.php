@@ -14,7 +14,7 @@ use Session;
 
 /**
 
- * Autoriza pelo perfil ativo e preserva as fronteiras nativas de sessão e entidade.
+ * Autoriza cada função no contexto de sessão e entidade do GLPI.
 
  */
 
@@ -40,10 +40,14 @@ final class AcessoGlpi {
 
         // A identificação nativa funciona também quando o perfil foi renomeado.
 
-        return in_array($perfil_id, array_map('intval', Profile::getSuperAdminProfilesId()), true)
+        return self::perfilSuperAdmin($perfil_id)
 
             && Session::haveRight('config', UPDATE);
 
+    }
+
+    private static function perfilSuperAdmin(int $perfil_id): bool {
+        return in_array($perfil_id, array_map('intval', Profile::getSuperAdminProfilesId()), true);
     }
 
     /**
@@ -71,78 +75,131 @@ final class AcessoGlpi {
 
     }
 
-    /**
-
-     * Recalcula as capacidades do perfil ativo sem consultar grupos ou concessões pessoais.
-
-     */
-
     public static function podeAcessar(): bool {
-
-        // Uma entidade indefinida não representa a entidade raiz.
-
-        if (!self::sessaoCentralValida() || !isset($_SESSION['glpiactive_entity']) || !Session::haveAccessToEntity(Session::getActiveEntity())) {
-
-            return false;
-
-        }
-
-        try {
-
-            $contexto = self::montarContextoNativo();
-
-            // O administrador nativo mantém entrada para corrigir documentos antigos ou inválidos.
-
-            if ($contexto['super_administrador']) {
-
-                return PoliticaDeVisibilidade::resolver($contexto, [])['papel'] === 'super_administrador';
-
-            }
-
-            $politica = ConfiguracaoDeVisibilidade::consultar();
-
-            return PoliticaDeVisibilidade::resolver($contexto, $politica ?? ConfiguracaoDeVisibilidade::vazia())['papel'] !== 'negado';
-
-        } catch (\DomainException | \InvalidArgumentException $erro) {
-
-            // Falha no documento ou no contexto nunca concede um alcance alternativo.
-
-            return false;
-
-        }
-
+        return self::podeUsar('solicitacoes');
     }
-
-    /** Autoriza lotes pelo direito nativo adicional, sem ampliar acesso por associação a grupo. */
 
     public static function podeOperarLotes(): bool {
-
-        return self::podeAcessar() && (bool) Session::haveRight(PerfilDaFerramenta::DIREITO_LOTES, UPDATE);
-
+        return self::podeUsar('lotes');
     }
 
-    /**
+    public static function podeProrrogarConta(): bool {
+        return self::contextoDaProrrogacao() !== null;
+    }
 
-     * Entrega identidade, direitos e escopo normalizados da sessão atual.
+    public static function contextoDaProrrogacao(): ?array {
+        $contexto = self::contextoNativoValido();
+        if ($contexto !== null && (self::perfilSuperAdmin($contexto['perfil_id']) || ConfiguracaoDaProrrogacao::permite($contexto))) {
+            return $contexto;
+        }
+        return null;
+    }
 
-     */
+    public static function funcoesAtivas(): array {
+        return self::contextoComPermissoes()['funcoes'] ?? [];
+    }
 
-    public static function obterContextoDoTecnico(): array {
+    public static function podeUsar(string $funcao): bool {
+        return isset(self::funcoesAtivas()[$funcao]);
+    }
 
-        self::exigirAcesso();
+    public static function exigirAdministracaoDaFuncao(string $funcao): void {
+        Session::checkLoginUser();
+        if (!in_array($funcao, PermissoesDaFerramenta::CONFIGURACOES, true) || !self::podeUsar($funcao)) {
+            throw new AccessDeniedHttpException('Você não tem acesso a esta configuração do ADManagement.');
+        }
+        ReAuthManager::getInstance()->checkReAuthenticationOrRedirect();
+    }
 
-        $contexto = self::montarContextoNativo();
+    private static function contextoNativoValido(): ?array {
+        if (!self::sessaoCentralValida() || !isset($_SESSION['glpiactive_entity'])
+            || !Session::haveAccessToEntity(Session::getActiveEntity())) {
+            return null;
+        }
+        try {
+            return self::montarContextoNativo();
+        } catch (\DomainException | \InvalidArgumentException) {
+            return null;
+        }
+    }
 
-        $politica = $contexto['super_administrador'] ? null : ConfiguracaoDeVisibilidade::consultar();
+    private static function contextoComPermissoes(): ?array {
+        $contexto = self::contextoNativoValido();
+        if ($contexto === null) {
+            return null;
+        }
+        $rotulos = PermissoesDaFerramenta::rotulos();
+        $politica = null;
+        if ($contexto['super_administrador']) {
+            $contexto['visibilidade'] = PoliticaDeVisibilidade::resolver($contexto, []);
+            $contexto['assinatura_visibilidade'] = ConfiguracaoDeVisibilidade::assinatura(null);
+            $contexto['funcoes'] = array_fill_keys(array_keys($rotulos), true);
+            // Operar lotes continua sujeito ao direito próprio ou à concessão específica.
+            if (!Session::haveRight(PerfilDaFerramenta::DIREITO_LOTES, UPDATE)
+                && !isset(PermissoesDaFerramenta::regrasDoUsuario($contexto)['concedidas']['lotes'])) {
+                unset($contexto['funcoes']['lotes']);
+            }
+            return $contexto;
+        }
+        $mapa_valido = true;
+        try {
+            $politica = ConfiguracaoDeVisibilidade::consultar();
+        } catch (\DomainException | \InvalidArgumentException) {
+            $mapa_valido = false;
+        }
+        $mapa = $politica ?? ConfiguracaoDeVisibilidade::vazia();
+        $visibilidade = PoliticaDeVisibilidade::resolver($contexto, $mapa);
+        $legado = $mapa_valido && $visibilidade['papel'] !== 'negado';
+        // Concessão individual sem direito antigo usa a mesma fila de atribuições pessoais.
+        if ($mapa_valido && !$legado && !$contexto['direitos_perfil']['administrar_setores']) {
+            $pessoal = $contexto;
+            $pessoal['direitos_perfil']['operar'] = true;
+            $visibilidade = PoliticaDeVisibilidade::resolver($pessoal, $mapa);
+        }
 
-        $contexto['visibilidade'] = PoliticaDeVisibilidade::resolver($contexto, $politica ?? ConfiguracaoDeVisibilidade::vazia());
-
+        $regras = PermissoesDaFerramenta::regrasDoUsuario($contexto);
+        $funcoes = [];
+        foreach ($rotulos as $funcao => $rotulo) {
+            if ($funcao === 'prorrogacao') {
+                if (self::perfilSuperAdmin($contexto['perfil_id']) || ConfiguracaoDaProrrogacao::permite($contexto)) {
+                    $funcoes[$funcao] = true;
+                }
+                continue;
+            }
+            $independente = $funcao === 'lotes' || in_array($funcao, PermissoesDaFerramenta::CONFIGURACOES, true);
+            if (!$independente && (!$mapa_valido || $visibilidade['papel'] === 'negado')) {
+                continue;
+            }
+            // Quem pode editar endpoints e credenciais também precisa do direito nativo de configuração.
+            if ($funcao === 'config_ldap' && !Session::haveRight('config', UPDATE)) {
+                continue;
+            }
+            $padrao = match ($funcao) {
+                'config_setores', 'config_ldap', 'testar_ldap' => false,
+                'lotes' => $legado && Session::haveRight(PerfilDaFerramenta::DIREITO_LOTES, UPDATE),
+                default => $legado,
+            };
+            if (isset($regras['concedidas'][$funcao]) || ($padrao && !isset($regras['restritas'][$funcao]))) {
+                $funcoes[$funcao] = true;
+            }
+        }
+        $contexto['visibilidade'] = $visibilidade;
         $contexto['assinatura_visibilidade'] = ConfiguracaoDeVisibilidade::assinatura($politica);
-
-        RepositorioDeRascunhos::conferirContexto($contexto);
-
+        $contexto['funcoes'] = $funcoes;
         return $contexto;
+    }
 
+    public static function obterContextoDoTecnico(string $funcao = 'solicitacoes'): array {
+        Session::checkLoginUser();
+        $contexto = self::contextoComPermissoes();
+        if (!isset($contexto['funcoes'][$funcao])) {
+            if ($funcao === 'solicitacoes') {
+                RepositorioDeRascunhos::invalidarTodosDaSessao();
+            }
+            throw new AccessDeniedHttpException('Você não tem acesso a esta função do ADManagement.');
+        }
+        RepositorioDeRascunhos::conferirContexto($contexto);
+        return $contexto;
     }
 
     /**
@@ -269,7 +326,7 @@ final class AcessoGlpi {
 
         // Esconder menus não basta: a requisição também precisa ser interrompida.
 
-        if (!self::podeAcessar()) {
+        if (self::funcoesAtivas() === []) {
 
             RepositorioDeRascunhos::invalidarTodosDaSessao();
 

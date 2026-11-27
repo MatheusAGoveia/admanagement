@@ -8,7 +8,8 @@ final class InstalacaoDaFerramenta {
     /** Cria tabelas com unicidade no banco, sem inserir ou atualizar tabelas internas diretamente. */
     public static function instalar(): bool {
         global $DB;
-        $migracao = new \Migration('0.8.1');
+        // Reutiliza a versão declarada na descoberta para não manter duas versões divergentes.
+        $migracao = new \Migration(plugin_version_admanagement()['version']);
         $tabelas = [
             Lote::getTable() => "
                 `id` bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -41,6 +42,16 @@ final class InstalacaoDaFerramenta {
                 PRIMARY KEY (`id`), UNIQUE KEY `necessidade` (`necessidade`),
                 UNIQUE KEY `alvo_reservado` (`alvo_reservado`),
                 KEY `lote` (`lotes_id`), KEY `chamado` (`tickets_id`)",
+            ConfiguracaoDaProrrogacao::TABELA => "
+                `tipo` varchar(10) NOT NULL,
+                `alvo_id` bigint unsigned NOT NULL,
+                PRIMARY KEY (`tipo`, `alvo_id`)",
+            PermissoesDaFerramenta::TABELA => "
+                `funcao` varchar(32) NOT NULL,
+                `tipo` varchar(10) NOT NULL,
+                `alvo_id` bigint unsigned NOT NULL,
+                PRIMARY KEY (`funcao`, `tipo`, `alvo_id`),
+                KEY `alvo` (`tipo`, `alvo_id`)",
         ];
         // Migração reexecutada não apaga resultados nem concede permissões automaticamente.
         foreach ($tabelas as $tabela => $colunas) {
@@ -50,6 +61,7 @@ final class InstalacaoDaFerramenta {
             }
         }
         $migracao->executeMigration();
-        return $DB->tableExists(Lote::getTable()) && $DB->tableExists(ExecucaoDoDiretorio::getTable());
+        return $DB->tableExists(Lote::getTable()) && $DB->tableExists(ExecucaoDoDiretorio::getTable())
+            && $DB->tableExists(ConfiguracaoDaProrrogacao::TABELA) && $DB->tableExists(PermissoesDaFerramenta::TABELA);
     }
 }

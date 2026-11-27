@@ -218,7 +218,7 @@ final class PoliticaDeVisibilidade {
 
         };
 
-        return $rotulo . '. Entidades ativas autorizadas: ' . implode(', ', $escopo['entidades_ids']) . '. Categorias operacionais limitam a importação, não esta exibição.';
+        return $rotulo . '. Entidades ativas autorizadas: ' . implode(', ', $escopo['entidades_ids']) . '.';
 
     }
 

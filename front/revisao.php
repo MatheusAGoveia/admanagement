@@ -12,8 +12,6 @@ use GlpiPlugin\Admanagement\AcessoGlpi;
 
 use GlpiPlugin\Admanagement\EnderecoDaFerramenta;
 
-use GlpiPlugin\Admanagement\ConfiguracaoDaFila;
-
 use GlpiPlugin\Admanagement\ConsultaDeChamados;
 
 use GlpiPlugin\Admanagement\EntradaDaFerramenta;
@@ -36,6 +34,10 @@ use GlpiPlugin\Admanagement\RepositorioDeRascunhos;
 
 use GlpiPlugin\Admanagement\RevisorDaOperacao;
 
+use GlpiPlugin\Admanagement\ExecucaoDoDiretorio;
+
+use GlpiPlugin\Admanagement\ApresentacaoDaOperacao;
+
 // O kernel já carregou as classes, a sessão e a conexão pertencentes ao GLPI.
 
 // O controlador inclui a entrada em seu próprio escopo; importa a conexão nativa.
@@ -45,10 +47,6 @@ global $DB;
 // --- AUTORIZAÇÃO ANTES DE QUALQUER LEITURA OU SAÍDA ---
 
 $contexto = AcessoGlpi::obterContextoDoTecnico();
-
-$configuracao_da_fila = ConfiguracaoDaFila::consultar();
-
-$categorias = $configuracao_da_fila['categorias_itil'];
 
 // Os endereços usam a URL base do plugin informada pelo GLPI.
 
@@ -67,6 +65,8 @@ $base = null;
 $erro_revisao = null;
 
 $origem_mudou = false;
+
+$tentativas = [];
 
 try {
 
@@ -128,19 +128,22 @@ try {
 
     }
 
-    // Revalida categoria, entidade e leitura nativa do chamado antes de recuperar o trabalho da sessão.
+    // Revalida entidade, atribuição e leitura nativa do chamado antes de recuperar o trabalho da sessão.
 
     $chamado_id = EntradaDaFerramenta::lerIdentificador($identificador_recebido);
 
     $consulta = new ConsultaDeChamados($DB);
 
-    $chamado = $consulta->consultar($chamado_id, $contexto, $categorias);
+    $chamado = $consulta->consultar($chamado_id, $contexto);
 
     // O trabalho e a auditoria pertencem à entidade do chamado, mesmo numa seleção recursiva.
 
     $contexto['entidade_id'] = $chamado['entities_id'];
 
     $rascunho = RepositorioDeRascunhos::consultar($chamado_id, $contexto);
+
+    $tentativas = ExecucaoDoDiretorio::doChamado($chamado_id, $contexto);
+    $tentativas = array_filter($tentativas, static fn(array $tentativa): bool => isset($contexto['funcoes'][$tentativa['tipo']]));
 
     // Descartar trabalho local não exige que o formulário continue aprovado.
 
@@ -163,6 +166,9 @@ try {
     // Trata o descarte local antes da aprovação da origem, pois descartar não executa efeitos externos.
 
     if ($metodo === 'POST' && $acao === 'descartar') {
+        if ($rascunho !== null && !isset($contexto['funcoes'][$rascunho['tipo']])) {
+            throw new AccessDeniedHttpException('Você não tem acesso a esta operação por chamado.');
+        }
 
         $confirmar_descarte = null;
 
@@ -216,23 +222,44 @@ try {
 
     if ($metodo === 'POST' && $acao === 'reconciliar_ad') {
 
-        // A leitura nativa do chamado e o contexto já foram conferidos antes de recuperar o rascunho.
+        $execucao_id = EntradaDaFerramenta::lerIdentificador($entrada['execucao_id'] ?? null);
 
-        if ($rascunho === null || $rascunho['revisao'] !== EntradaDaFerramenta::lerIdentificador($entrada['revisao'] ?? null) || !isset($rascunho['resultado_ad']['execucao_id'])) {
+        $tentativa_selecionada = null;
 
-            throw new DomainException('Não há tentativa dessa revisão para conferir.');
-
+        // O POST não escolhe o formulário: a origem vem exclusivamente do registro autorizado no banco.
+        foreach ($tentativas as $tentativa) {
+            // Uma tentativa de outro chamado, técnico ou entidade nunca integra esta lista.
+            if ((int) $tentativa['id'] === $execucao_id) {
+                $tentativa_selecionada = $tentativa;
+                break;
+            }
         }
 
-        $origem_execucao = ['chamado_id' => $chamado_id, 'formulario_id' => $rascunho['formulario_id']];
+        // A perda do rascunho não elimina a tentativa, mas também não amplia o acesso ao histórico.
+        if ($tentativa_selecionada === null) {
+            throw new DomainException('Não há tentativa própria deste chamado para conferir.');
+        }
 
-        $rascunho['resultado_ad'] = (new \GlpiPlugin\Admanagement\OperadorDoDiretorio())->reconciliar($rascunho['resultado_ad']['execucao_id'], $origem_execucao, $contexto);
+        $origem_execucao = ['chamado_id' => $chamado_id, 'formulario_id' => (int) $tentativa_selecionada['formularios_id']];
 
-        $revisao_anterior = $rascunho['revisao'];
+        $resultado = (new \GlpiPlugin\Admanagement\OperadorDoDiretorio())->reconciliar($execucao_id, $origem_execucao, $contexto);
 
-        $rascunho['revisao']++;
+        // Uma tentativa antiga não pode substituir o resultado de outro trabalho importado depois.
+        if ($rascunho !== null && ($rascunho['resultado_ad']['execucao_id'] ?? null) === $execucao_id) {
+            $revisao_anterior = $rascunho['revisao'];
+            $rascunho['resultado_ad'] = $resultado;
+            $rascunho['revisao']++;
+            RepositorioDeRascunhos::salvarResultadoExterno(
+                $rascunho,
+                $revisao_anterior,
+                /** Registra a conferência sem colocar o resultado externo sob rollback local. */
+                static function (array $salvo) use ($contexto): void {
+                    RepositorioDeOperacoes::doGlpi()->registrar('RECONCILIACAO_AD', $salvo, $contexto);
+                }
+            );
+        }
 
-        RepositorioDeRascunhos::salvar($rascunho, $revisao_anterior);
+        Session::addMessageAfterRedirect($resultado['estado'] . ' · ' . $resultado['detalhe']);
 
         Html::redirect($url_revisao . '?id=' . $chamado_id);
 
@@ -244,7 +271,10 @@ try {
 
     $formularios = $leitor->listarFormularios([$chamado_id]);
 
-    $base = ImportadorDaSolicitacao::importar($chamado, $formularios, $contexto, $categorias);
+    $base = ImportadorDaSolicitacao::importar($chamado, $formularios, $contexto);
+    if (!isset($contexto['funcoes'][$base['tipo']])) {
+        throw new AccessDeniedHttpException('Você não tem acesso a esta operação por chamado.');
+    }
 
     // A assinatura detecta se os dados relevantes mudaram depois da importação anterior.
 
@@ -296,7 +326,7 @@ try {
 
                     'confirmar_revisao',
 
-                    'buscar_pastas', 'selecionar_pastas', 'preparar_ad', 'executar_ad'
+                    'buscar_pastas', 'buscar_pastas_solicitadas', 'selecionar_pastas', 'preparar_ad', 'executar_ad'
 
                 ],
 
@@ -308,6 +338,38 @@ try {
 
             throw new InvalidArgumentException('A ação solicitada não está disponível.');
 
+        }
+        // Reimportar usa o serviço atual. Os demais comandos de trabalho operam sobre a revisão guardada.
+        if (!in_array($acao, ['importar', 'reimportar'], true) && $rascunho !== null && !isset($contexto['funcoes'][$rascunho['tipo']])) {
+            throw new AccessDeniedHttpException('Você não tem acesso à operação da revisão guardada.');
+        }
+        if (in_array($acao, ['consultar_ous', 'consultar_diretorio'], true) && !isset($contexto['funcoes']['consultas_ad'])) {
+            throw new AccessDeniedHttpException('Você não tem acesso à consulta de login, duplicidades e OUs.');
+        }
+        if (in_array($acao, ['buscar_pastas', 'buscar_pastas_solicitadas', 'selecionar_pastas'], true)
+            && !isset($contexto['funcoes']['pastas'])) {
+            throw new AccessDeniedHttpException('Você não tem acesso à busca ou seleção de grupos de pastas.');
+        }
+
+        // O resultado do AD não participa do rollback de alterações locais: o efeito externo já pode existir.
+        if ($acao === 'executar_ad') {
+            // A revisão e a origem ainda precisam corresponder antes de encaminhar a confirmação explícita.
+            if ($rascunho === null || $origem_mudou) {
+                throw new DomainException('Importe e revise a origem atual antes de executar.');
+            }
+            $revisado = CoordenadorDaRevisao::processar($acao, $rascunho, $base, $contexto, $_POST, $DB);
+            $auditoria_confirmada = RepositorioDeRascunhos::salvarResultadoExterno(
+                $revisado,
+                EntradaDaFerramenta::lerIdentificador($_POST['revisao'] ?? null),
+                /** A falha deste evento não pode apagar o ID da tentativa já reservada no banco. */
+                static function (array $salvo) use ($contexto, $rascunho): void {
+                    RepositorioDeOperacoes::doGlpi()->registrar('EXECUCAO_AD', $salvo, $contexto, $rascunho);
+                }
+            );
+            Session::addMessageAfterRedirect($auditoria_confirmada
+                ? 'Resultado disponível no painel da operação. O chamado não foi finalizado automaticamente.'
+                : 'Resultado preservado. Houve falha na auditoria complementar; confira o aviso no painel.');
+            Html::redirect($url_revisao . '?id=' . $chamado_id);
         }
 
         RepositorioDeRascunhos::comAuditoria(
@@ -365,15 +427,11 @@ try {
 
                 } elseif ($acao === 'importar') {
 
-                    // Importa sem substituir um rascunho que já exista para o mesmo técnico e chamado.
-
                     // Sem substituição, uma importação mantém o rascunho que já existe.
 
                     RepositorioDeRascunhos::guardarInicial($base);
 
                 } else {
-
-                    // Encaminha correções e comandos de revisão ao rascunho já importado.
 
                     // Salvar exige um rascunho anterior e a revisão esperada pela aba atual.
 
@@ -443,9 +501,9 @@ try {
 
                     'confirmar_revisao' => 'REVISAO_CONFIRMADA',
 
-                    'buscar_pastas' => 'CONSULTA_PASTAS', 'selecionar_pastas' => 'SELECAO_PASTAS',
+                    'buscar_pastas' => 'CONSULTA_PASTAS', 'buscar_pastas_solicitadas' => 'CONSULTA_PASTAS', 'selecionar_pastas' => 'SELECAO_PASTAS',
 
-                    'preparar_ad' => 'PREVIA_AD', 'executar_ad' => 'EXECUCAO_AD'
+                    'preparar_ad' => 'PREVIA_AD'
 
                 ];
 
@@ -455,15 +513,13 @@ try {
 
         );
 
-        Session::addMessageAfterRedirect($acao === 'executar_ad' ? 'Resultado registrado no painel da operação. O chamado não foi finalizado automaticamente.' : 'Dados de trabalho salvos na sessão. Nenhuma operação no AD ou no chamado foi executada.');
+        Session::addMessageAfterRedirect('Dados de trabalho salvos na sessão. Nenhuma operação no AD ou no chamado foi executada.');
 
         Html::redirect($url_revisao . '?id=' . $chamado_id);
 
     }
 
 } catch (AccessDeniedHttpException | RedirectException $erro) {
-
-    // Preserva a recusa de acesso e o redirecionamento como sinais nativos do kernel GLPI.
 
     // Devolve ao kernel as recusas de acesso e os redirecionamentos nativos do GLPI 12.
 
@@ -511,8 +567,6 @@ try {
 
 } catch (Throwable $erro) {
 
-    // Apresenta erro genérico de infraestrutura sem divulgar SQL ou detalhes da conexão.
-
     // Falhas internas recebem uma mensagem geral, sem detalhes do banco ou da infraestrutura.
 
     $erro_revisao = 'Não foi possível carregar a revisão. Confira a conexão GLPI e a estrutura instalada da origem.';
@@ -539,24 +593,9 @@ $erro_fila_lateral = null;
 
 try {
 
-    $consulta_fila = new ConsultaDeChamados($DB);
-
-    $resultado_fila = $consulta_fila->listar($contexto, $categorias);
-
-    $ids_da_fila = [];
-
-    // Coleta os chamados da fila lateral para consultar suas origens em conjunto.
-
-    foreach ($resultado_fila['chamados'] as $chamado_da_fila) {
-
-        $ids_da_fila[] = $chamado_da_fila['id'];
-
-    }
-
     $leitor_fila = new LeitorDoFormmanager($DB);
-
-    $formularios_da_fila = $leitor_fila->listarFormularios($ids_da_fila);
-
+    $resultado_fila = (new ConsultaDeChamados($DB))->listar($contexto, leitor: $leitor_fila);
+    $formularios_da_fila = $leitor_fila->listarFormularios(array_column($resultado_fila['chamados'], 'id'));
     // Verifica os impedimentos de cada item lateral sem importar trabalho adicional.
 
     foreach ($resultado_fila['chamados'] as $chamado_da_fila) {
@@ -565,7 +604,10 @@ try {
 
             // A leitura para exibir a fila não cria nem substitui rascunhos.
 
-            ImportadorDaSolicitacao::importar($chamado_da_fila, $formularios_da_fila, $contexto, $categorias);
+            $operacao = ImportadorDaSolicitacao::importar($chamado_da_fila, $formularios_da_fila, $contexto);
+            if (!isset($contexto['funcoes'][$operacao['tipo']])) {
+                $impedimentos_fila[$chamado_da_fila['id']] = 'Seu acesso precisa de autorização para a operação solicitada.';
+            }
 
         } catch (DomainException $erro) {
 
@@ -657,6 +699,7 @@ InterfaceDaFerramenta::mostrarInicio(
         </nav>
     </div>
     <div class="contas-trabalho">
+        <?php ApresentacaoDaOperacao::mostrarTentativas($tentativas, (int) $chamado_id, $url_revisao); ?>
         <?php
 
         // Mostra o erro da revisão quando uma consulta ou ação foi recusada.
@@ -704,7 +747,11 @@ InterfaceDaFerramenta::mostrarInicio(
             ?>
             <?php
 
-            FormularioDaSolicitacao::mostrarRevisao($rascunho, $url_revisao);
+            FormularioDaSolicitacao::mostrarRevisao($rascunho, $url_revisao, $contexto['funcoes']);
+
+            // Consulta a origem completa já autorizada nesta requisição, sem copiá-la para o rascunho.
+
+            FormularioDaSolicitacao::mostrarCamposDaOrigem(ImportadorDaSolicitacao::consultarOrigem($chamado, $formularios));
 
             ?>
         <?php
